@@ -110,6 +110,14 @@ jobs:
         run: |
           export KVLITE_ZIG_LIBRARY="$(cygpath -w "$PWD/zig-proto/zig-out/bin/kvlite.dll")"
           go test -run '^TestZigHost' -count=1 -v .
+      - name: Go-written ext guest on Windows
+        shell: msys2 {0}
+        run: |
+          go build -buildmode=c-shared -o zig-proto/bin/kvlite-go-guest.dll ./zig-proto/bench/go_guest
+          gcc -O2 -Wall -Wextra -o zig-proto/bin/plugin_smoke.exe zig-proto/bench/plugin_smoke.c
+          zig-proto/bin/plugin_smoke.exe \
+            "$(cygpath -w "$PWD/zig-proto/zig-out/bin/kvlite.dll")" \
+            "$(cygpath -w "$PWD/zig-proto/bin/kvlite-go-guest.dll")"
 
   unit:
     name: Go unit tests (${{ matrix.os }})

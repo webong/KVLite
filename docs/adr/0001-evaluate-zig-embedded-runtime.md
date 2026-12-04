@@ -24,12 +24,12 @@ Zig 0.17.1, while the shim constructs the same `ext.host.CShared` object
 using UTF-8 → UTF-16 conversion, `LoadLibraryW`, and `GetProcAddress`. ext still owns the session and
 wire protocol. The upstream gap is tracked in
 [webong/ext#260](https://github.com/webong/ext/issues/260).
-**Windows runtime is not verified and remains unsupported by
-the Zig candidate** until a real Windows runner passes ABI, filesystem,
-binding, and Go-guest tests. The shipped Go host continues to support Windows.
-The non-gating `zig-candidate-windows` CI job builds the DLL on Windows and
-runs the existing Go binding subset; it must become gating only after the
-remaining Windows ABI and guest tests are in place and passing.
+The Windows Go binding subset passed once on a real Windows runner, but the
+full C ABI and Go-guest paths are not verified there yet. **Windows remains
+unsupported by the Zig candidate** until those checks pass. The shipped Go
+host continues to support Windows. The non-gating `zig-candidate-windows` CI
+job now exercises the C ABI, binding subset, and Go-written C-ABI guest;
+make it gating only after these checks are passing consistently.
 
 An offline Go-LMDB → isolated Zig-LMDB raw-record migration is available in
 `zig-proto/tools/migrate_raw.c`. It verifies copied engine records without

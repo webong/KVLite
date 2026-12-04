@@ -1,5 +1,13 @@
 /* Load a Zig KVLite host and exercise an ext C-shared guest (C or Go). */
+#ifdef _WIN32
+#include <windows.h>
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+#define dlopen(path, flags) ((void *)LoadLibraryA(path))
+#define dlsym(handle, name) ((void *)GetProcAddress((HMODULE)(handle), (name)))
+#else
 #include <dlfcn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +20,14 @@ typedef void (*free_fn)(void *);
 int main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: plugin_smoke <host> <guest>\n"); return 2; }
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
+    if (!lib) {
+#ifdef _WIN32
+        fprintf(stderr, "LoadLibrary failed: %lu\n", (unsigned long)GetLastError());
+#else
+        fprintf(stderr, "dlopen: %s\n", dlerror());
+#endif
+        return 2;
+    }
     load_fn load = (load_fn)dlsym(lib, "kvlite_plugin_load");
     call_fn call = (call_fn)dlsym(lib, "kvlite_plugin_call");
     close_fn close_plugin = (close_fn)dlsym(lib, "kvlite_plugin_close");

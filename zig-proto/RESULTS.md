@@ -216,7 +216,7 @@ measurements with the 5,000-op matrix; no mutex causality is established.
 
 1. **Single engine (LMDB)** — RocksDB/LevelDB/BoltDB not tested. Go host's RocksDB integration is more complex (C++/cgo).
 2. **Synchronous LMDB only** — MDB_NOSYNC not tested; relative host overhead would be more visible with async commits.
-3. **Platform** — macOS ARM64, Rosetta macOS x86-64, Linux ARM64/glibc, and emulated Linux x86-64/glibc C-ABI tests pass; native x86-64 performance is not tested. `x86_64-windows-gnu` now cross-builds using a host-side `LoadLibraryW` shim ([ext#260](https://github.com/webong/ext/issues/260)), but no Windows runtime tests have passed.
+3. **Platform** — macOS ARM64, Rosetta macOS x86-64, Linux ARM64/glibc, and emulated Linux x86-64/glibc C-ABI tests pass; native x86-64 performance is not tested. `x86_64-windows-gnu` cross-builds using a host-side `LoadLibraryW` shim ([ext#260](https://github.com/webong/ext/issues/260)); the Go binding subset passed on a real Windows runner, but Windows C-ABI and guest checks remain pending.
 4. **Subset of ABI** — Collections, codecs, module loading not implemented in prototype. Raw ops, scans, batches are implemented. The Go guest smoke fixture implements the ext C ABI directly; it does not prove a production guest built with ext-go bindings.
 5. **Limited on-disk migration** — two-way isolation passes; `tools/migrate_raw.c` copies and verifies raw Go LMDB records into a new Zig database on macOS ARM64, Linux ARM64 and emulated Linux x86-64. Binary scalar payload, 4 KiB raw record, multi-batch and empty-source tests pass. A macOS ARM64 fixture also migrates real Go-host JSON/bytes codecs, 24-hour scalar/hash expiry, and hash/set/list records; Go's logical core reads them back through Zig raw storage. Zig's own logical ABI still lacks collections and codecs, so this is not full feature migration.
 6. **Microbenchmarks only** — No realistic application workloads (mixed read/write, concurrent clients, etc.).
@@ -242,8 +242,8 @@ reproduced here; filesystem variance remains substantial.
 
 Keep the Go host shipped. The new ABI tests caught a batch completion hang,
 incorrect LMDB cursor constants, and an atomic-apply missing-delete bug.
-Next gates: observe the non-gating Windows binding CI run; add full Windows
-C-ABI and Go-guest checks, then make the job gating;
+Next gates: observe the non-gating Windows C-ABI and Go-guest CI checks,
+then make the job gating after passing consistently;
 test native x86-64 platforms;
 extend logical collections/codecs and migration validation; extend batched
 reads to mixed/large-value workloads. A Go-written ext guest has
