@@ -161,10 +161,11 @@ POSIX migration tool does not support Windows. Windows uses a local
 image-lookup shim; upstream ext-zig support is tracked in
 [ext#260](https://github.com/webong/ext/issues/260).
 
-The collection migration fixture seeds a real Go LMDB database with JSON and
-bytes scalar codecs plus a hash, set, and list. After raw migration, Go's
-logical core reads them through Zig's `kvlite_raw_*` engine adapter. This
-verifies storage preservation, **not** a Zig-native collection/codec API.
+The collection migration fixture seeds a real Go LMDB database with JSON,
+bytes, and custom scalar codecs plus a hash, set, and list. After raw
+migration, Go's logical core reads and updates the hash, set, and list
+through Zig's `kvlite_raw_*` engine adapter. This verifies storage and
+Go-core-over-Zig-raw operations, **not** a Zig-native collection/codec API.
 
 ## Run Benchmarks
 

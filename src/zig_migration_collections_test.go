@@ -65,4 +65,26 @@ func TestZigMigrationCollectionsViaGoCore(t *testing.T) {
 	if err := db.LRange(ctx, "queue", 0, -1, &items); err != nil || fmt.Sprint(items) != "[first second]" {
 		t.Fatalf("list = %q, %v", items, err)
 	}
+
+	// Continue writing to the isolated destination through the Go logical
+	// protocol over Zig raw transactions; never write back to the Go source.
+	if err := db.HSet(ctx, "profile", "city", "London"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.HGetAll(ctx, "profile", &fields); err != nil ||
+		fields["name"] != "Ada" || fields["city"] != "London" {
+		t.Fatalf("updated hash = %#v, %v", fields, err)
+	}
+	if added, err := db.SAdd(ctx, "roles", "editor"); err != nil || added != 1 {
+		t.Fatalf("set add = %d, %v", added, err)
+	}
+	if members, err = db.SMembers(ctx, "roles"); err != nil || fmt.Sprint(members) != "[ admin editor]" {
+		t.Fatalf("updated set = %q, %v", members, err)
+	}
+	if length, err := db.RPush(ctx, "queue", "third"); err != nil || length != 3 {
+		t.Fatalf("list append = %d, %v", length, err)
+	}
+	if err := db.LRange(ctx, "queue", 0, -1, &items); err != nil || fmt.Sprint(items) != "[first second third]" {
+		t.Fatalf("updated list = %q, %v", items, err)
+	}
 }
