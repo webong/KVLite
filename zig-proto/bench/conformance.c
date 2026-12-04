@@ -44,7 +44,8 @@ typedef void (*free_fn)(void *);
 
 #define REQUIRE(expr) do { if (!(expr)) { \
     fprintf(stderr, "FAIL line %d: %s (error: %s)\n", __LINE__, #expr, error ? error : "none"); \
-    if (error && release) release(error); return 1; \
+    if (error && release) { release(error); } \
+    return 1; \
 } checks++; } while (0)
 #define LOAD(name, type) type name = (type)dlsym(lib, "kvlite_" #name); REQUIRE(name != NULL)
 

@@ -30,6 +30,7 @@ jobs:
         run: |
           cd zig-proto
           zig build -Doptimize=ReleaseFast
+          mkdir -p bin
           cc -O2 -Wall -Wextra -pthread -o bin/conformance bench/conformance.c -ldl
           KVLITE_READ_THREADS=1 bin/conformance zig-out/lib/libkvlite.so
           KVLITE_READ_THREADS=4 bin/conformance zig-out/lib/libkvlite.so
@@ -40,6 +41,7 @@ jobs:
             -p "$RUNNER_TEMP/kvlite-windows"
       - name: Compare Go binding subset and directory isolation
         run: |
+          mkdir -p zig-proto/bin
           bash scripts/build-driver-artifact.sh lmdb c-shared "$RUNNER_TEMP/libkvlite-go-lmdb.so"
           KVLITE_ZIG_LIBRARY=zig-proto/zig-out/lib/libkvlite.so \
             KVLITE_GO_LIBRARY="$RUNNER_TEMP/libkvlite-go-lmdb.so" \
@@ -49,6 +51,7 @@ jobs:
             "$RUNNER_TEMP/libkvlite-go-lmdb.so"
       - name: Offline Go-to-Zig migration
         run: |
+          mkdir -p zig-proto/bin
           cc -O2 -Wall -Wextra -o zig-proto/bin/migrate_raw zig-proto/tools/migrate_raw.c -ldl
           python3 zig-proto/tools/test_migrate_raw.py zig-proto/bin/migrate_raw \
             "$RUNNER_TEMP/libkvlite-go-lmdb.so" zig-proto/zig-out/lib/libkvlite.so
@@ -56,6 +59,7 @@ jobs:
             "$RUNNER_TEMP/libkvlite-go-lmdb.so" zig-proto/zig-out/lib/libkvlite.so
       - name: Go-written ext guest
         run: |
+          mkdir -p zig-proto/bin
           go build -buildmode=c-shared -o "$RUNNER_TEMP/kvlite-go-guest.so" ./zig-proto/bench/go_guest
           cc -O2 -Wall -Wextra -o zig-proto/bin/plugin_smoke zig-proto/bench/plugin_smoke.c -ldl
           zig-proto/bin/plugin_smoke zig-proto/zig-out/lib/libkvlite.so \
@@ -97,6 +101,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cd zig-proto
+          mkdir -p bin
           gcc -O2 -Wall -Wextra -pthread -o bin/conformance.exe bench/conformance.c
           KVLITE_READ_THREADS=1 bin/conformance.exe "$(cygpath -w "$PWD/zig-out/bin/kvlite.dll")"
           KVLITE_READ_THREADS=4 bin/conformance.exe "$(cygpath -w "$PWD/zig-out/bin/kvlite.dll")"
@@ -113,7 +118,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-          - os: macos-14
+          - os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
