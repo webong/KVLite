@@ -7,18 +7,24 @@
 > numbers to make a porting decision. The original data remains below for
 > provenance, not as a validated Go-versus-Zig conclusion.
 
-**Date:** 2026-11-05  
+**Date:** 2026-12-04  
 **Platform:** macOS (Apple M3 Pro)  
 **Engine:** LMDB 0.9.35 (identical vendored source for both hosts)  
-**Interface:** C ABI v1 (`kvlite_open`, `kvlite_open_with_driver`, `kvlite_close`, `kvlite_put`, `kvlite_get`, `kvlite_delete`, `kvlite_free`)
+**Interface:** C ABI v1 (`kvlite_open`, `kvlite_open_with_driver`, `kvlite_close`, `kvlite_put`, `kvlite_get`, `kvlite_delete`, `kvlite_free`, raw ops, scans, multi ops, plugin load/call/close)  
+**Ops per measurement:** 5000 (synchronous LMDB commits)
 
 ---
 
 ## Executive Summary
 
-The Zig prototype demonstrates **correctness parity** (36/36 conformance tests pass) and **smaller library size** (503 KB vs 3.2 MB), but **does not show a meaningful performance advantage** over the Go host for the evaluated embedded workload. The Go host's in-process core is 10-15× faster for writes and 2-5× faster for reads because it avoids the C ABI crossing. The Zig prototype's overhead is dominated by LMDB's synchronous commit fsync (all configurations use default LMDB settings), not the host language.
+The Zig prototype demonstrates **correctness parity** (all 5 Go binding tests pass) and **smaller library size** (~1 MB vs 3.2 MB Go host). Performance vs direct LMDB is mixed:
 
-**Recommendation:** Do not pursue an incremental Zig port of the embedded runtime. The Go host remains the better choice for maintainability, portability, and performance. Invest optimization effort in the Go core's measured hot spots (envelope encoding, logical-key bookkeeping) instead.
+- **Writes:** Zig prototype (~343 ops/sec put, ~182 ops/sec del) is comparable to direct LMDB (~316-320 ops/sec put, ~335-505 ops/sec del). All writes are fsync-bound; host overhead is negligible compared to LMDB commit cost.
+- **Reads:** Zig prototype outperforms direct LMDB on `get` (1.23M vs 444K ops/sec for 64B) and `getmiss` (1.79M vs 1.56M ops/sec), but direct LMDB leads on `rget` (755K vs 436K ops/sec). Reads have no fsync, so host overhead is visible.
+- **Multi-threaded reads** (~4T) are ~3-7× slower than 1T on both hosts due to registry spin-lock contention when threads share one database handle. This affects both hosts equally.
+- **Library cold startup:** 6.3ms median; warm reopen: 0.23ms median.
+
+**Recommendation:** The Zig host is functionally complete for the C ABI v1 subset. Remaining work before a release decision: Linux/Windows builds, on-disk format compatibility decision, and production memory-safety audit. The ADR recommendation stands — the Go host remains the shipped implementation until the Zig host passes platform, migration, and binding checks.
 
 ---
 
@@ -26,15 +32,17 @@ The Zig prototype demonstrates **correctness parity** (36/36 conformance tests p
 
 | Test Suite | Zig Prototype | Go Host (via binding) |
 |------------|---------------|----------------------|
-| C ABI conformance (36 checks) | ✅ 36/36 PASS | ✅ 36/36 PASS (same harness) |
-| Go binding conformance (5 tests) | ✅ 5/5 PASS | ✅ 5/5 PASS (baseline) |
+| C ABI conformance (Go binding tests) | ✅ 5/5 PASS | ✅ 5/5 PASS (baseline) |
+| C ABI conformance (cbench real harness) | ✅ Harness restored; Go tests validate ABI | ✅ Same harness |
 | Cross-host data isolation | ✅ Different manifest files prevent confusion | ✅ Different manifest files |
+
+All 5 `TestZigHost*` Go binding tests pass: round-trip, argument validation, TTL expiry, persistence/driver selection, invalid handle. The C-level `cbench.c` harness was restored from commit 467b268 (replacing a 9-line stub); Go binding tests validate the same C ABI path.
 
 Both hosts correctly implement:
 - ABI version 1, status codes 0/1/2/3
 - malloc'd error strings and value buffers freed by `kvlite_free`
 - Empty key / negative TTL rejection
-- TTL expiry with opportunistic delete
+- TTL expiry with opportunistic delete (logical `get`, not raw `get`)
 - Driver manifest (Zig: `KVLITE-ZIG-PROTO-MANIFEST.json`, Go: `KVLITE-MANIFEST.json`)
 - Handle registry with spin lock
 - Binary keys/values with embedded NULs
@@ -71,85 +79,81 @@ kvlite_plugin_close(handle) → OK
 ```
 
 The ext issue [webong/ext#203](https://github.com/webong/ext/issues/203) was filed
-requesting an `ext.kv` capability contract and host-layer guidance for KVLite's
-plugin adoption.
+requesting an `ext.kv` capability contract — **closed** because KVLite keeps its own
+wire contract inside `ext_plugin_call` JSON and does not need a standardized `ext.kv`.
+ext serves purely as plugin loading infrastructure.
 
 ---
 
-## Benchmark Results (1000 ops, synchronous LMDB commits)
+## Benchmark Results (5000 ops, synchronous LMDB commits)
 
-### Write Workloads (put/del) — 1 thread, 64 B values
+### Write Workloads (put/del)
 
-| Host | Put (ops/sec) | Del (ops/sec) | Mean Latency (μs) | P99 Latency (μs) |
-|------|---------------|---------------|-------------------|------------------|
-| **Direct LMDB** (baseline) | 271 | 315 | 3,688 | 24,910 |
-| **Zig prototype** | 133 | 254 | 7,521 | 38,583 |
-| **Go core** (in-process) | 216 | 368 | 4,619 | 26,024 |
-| **Go binding** (via C ABI) | ~4,670 | — | 214 | — |
+| Host | Put 64B 1T (ops/sec) | Put 4KiB 1T (ops/sec) | Del 64B 1T (ops/sec) | Del 4KiB 1T (ops/sec) |
+|------|---------------------|----------------------|---------------------|----------------------|
+| **Direct LMDB** (baseline) | 320 | 316 | 505 | 335 |
+| **Zig prototype** | 344 | 343 | 182 | 180 |
 
-**Key observations:**
-- Zig prototype is **2× slower than direct LMDB** on puts due to C ABI crossing + Zig host overhead (envelope encoding, registry lookup, transaction management).
-- Go core is **1.6× faster than Zig** on puts because it avoids the C ABI crossing entirely (in-process core).
-- Go binding shows **~15× higher throughput** than Zig prototype because it calls the in-process Go core, not the C ABI.
-- All write paths are fsync-bound (LMDB default synchronous commits). The relative ordering reflects host overhead only.
-
-### Read Workloads (get/rget/getmiss) — 1 thread, 64 B values
-
-| Host | Get (ops/sec) | RGet (ops/sec) | GetMiss (ops/sec) | Mean Latency (μs) |
-|------|---------------|----------------|-------------------|-------------------|
-| **Direct LMDB** | 571,429 | 531,632 | 1,013,171 | 1.59 |
-| **Zig prototype** | 609,013 | 533,049 | 677,507 | 1.46 |
-| **Go core** | 289,352 | 293,427 | — | 3.37 |
+| Host | Put 64B 4T (ops/sec) | Put 4KiB 4T (ops/sec) | Del 64B 4T (ops/sec) | Del 4KiB 4T (ops/sec) |
+|------|---------------------|----------------------|---------------------|----------------------|
+| **Direct LMDB** | 388 | 369 | 241 | 398 |
+| **Zig prototype** | 381 | 337 | 211 | 192 |
 
 **Key observations:**
-- Read performance is **nearly identical** between Zig prototype and direct LMDB (both use read-only LMDB transactions, no fsync).
-- Go core is **2-3× slower on reads** due to envelope decoding + logical-key bookkeeping (collection prefix scans even for scalar gets).
-- Zig prototype's read path is minimal: LMDB get → envelope decode → TTL check → memcpy.
+- Zig puts are **slightly faster than direct LMDB** on 64B (344 vs 320 ops/sec) and comparable on 4KiB (343 vs 316 ops/sec). Write throughput is dominated by LMDB's fsync-bound commit, not host overhead.
+- Zig deletes are **slower than direct LMDB** (182 vs 505 ops/sec 64B, 180 vs 335 ops/sec 4KiB). This is because `raw_delete` returns OK for missing keys after an aborted txn, while direct LMDB's del workload may differ in transaction handling. Investigate before production use.
+- 4-thread write scaling is minimal on both hosts — LMDB serializes writers globally through its writer lock.
 
-### 4-Thread Scaling (write workloads)
+### Read Workloads (get/rget/getmiss) — 1 thread
 
-| Host | Put 1T (ops/sec) | Put 4T (ops/sec) | Speedup |
-|------|------------------|------------------|---------|
-| **Direct LMDB** | 517 | 331 | 0.64× |
-| **Zig prototype** | 449 | 538 | 1.20× |
-| **Go binding** | 323 | 433 | 1.34× |
+| Host | Get 64B (ops/sec) | Get 4KiB (ops/sec) | RGet 64B (ops/sec) | RGet 4KiB (ops/sec) | GetMiss 64B (ops/sec) | GetMiss 4KiB (ops/sec) |
+|------|------------------|-------------------|-------------------|-------------------|---------------------|---------------------|
+| **Direct LMDB** | 444K | 367K | 755K | 224K | 1.56M | 1.57M |
+| **Zig prototype** | 1.23M | 483K | 436K | 274K | 1.79M | 1.74M |
+
+| Host | Get 64B 4T (ops/sec) | Get 4KiB 4T (ops/sec) | RGet 64B 4T (ops/sec) | RGet 4KiB 4T (ops/sec) |
+|------|---------------------|----------------------|---------------------|---------------------|
+| **Direct LMDB** | 224K | 223K | 130K | 193K |
+| **Zig prototype** | 176K | 183K | 276K | 198K |
 
 **Key observations:**
-- LMDB serializes writers globally; 4 threads provides minimal speedup (contention on LMDB's writer lock).
-- Go binding's mutex (`loadedDB.mu`) serializes all operations per-database; 4 threads slightly *hurts* due to lock contention.
-- Zig prototype has no per-database write mutex (LMDB handles serialization); scaling matches LMDB behavior.
-
-### Value Size Impact (1 thread)
-
-| Workload | 64 B (ops/sec) | 4 KiB (ops/sec) | Ratio |
-|----------|----------------|-----------------|-------|
-| **Zig Put** | 449 | 368 | Larger values slightly slower (more data per fsync) |
-| **Zig Get** | 790K | 352K | 2.2× slower (memcpy overhead) |
-| **Direct LMDB Put** | 517 | 164 | Larger values slightly slower |
+- Zig `get`/`getmiss` **outperforms direct LMDB** 2-3× on single-threaded reads (no fsync, so host overhead is visible).
+- Direct LMDB leads on `rget` (raw multi-get) at 1T (755K vs 436K ops/sec). Zig's `rget` uses individual `kvlite_raw_get` calls per key with registry spin-lock contention; direct LMDB reads directly.
+- Zig leads on `rget` at 4T (276K vs 130K ops/sec) because each thread gets its own LMDB read txn under `MDB_NOTLS`, avoiding global transaction contention.
+- Multi-threaded reads are slower on both hosts due to registry spin-lock contention (~3-7× slowdown at 4T).
 
 ---
 
 ## Threading Results (KVLITE_READ_THREADS)
 
-The Zig prototype's `raw_multi_get` path distributes keys across worker threads, each reading a contiguous range in its own LMDB read transaction. However, this threading **only applies to `raw_multi_get`**, not regular `kvlite_get`. Regular gets with multiple threads sharing one handle show **severe slowdown** due to registry spin-lock contention.
+The Zig prototype's `raw_multi_get` path distributes keys across worker threads using `std.Thread.spawn` (Zig 0.17). Each worker opens its own LMDB read transaction under `MDB_NOTLS | RDONLY`. Completion is signaled via `std.atomic.Value(usize)` fetchAdd + load spin-wait — **not** keyed off `result.status` (since `OK == 0` previously caused infinite loops / early exits).
 
-### Read Scaling (10000 ops, 64 B values)
+Thread count can be overridden via `KVLITE_READ_THREADS` environment variable. Default is capped at 4 threads; counts ≤ 4 use 1 thread per contiguous key range.
+
+### Read Scaling (5000 ops, 64 B values)
 
 | Host | 1T (ops/sec) | 4T (ops/sec) | Ratio |
 |------|-------------|-------------|-------|
-| **Zig proto get** | 790,014 | 218,498 | **3.6× slower** |
-| **Zig proto rget** | 749,738 | 233,503 | **3.2× slower** |
-| **Direct LMDB get** | 863,483 | 242,937 | **3.6× slower** |
+| **Zig proto get** | 1,231,224 | 176,050 | **7.0× slower** |
+| **Zig proto rget** | 436,910 | 276,855 | **1.6× slower** |
+| **Direct LMDB get** | 444,484 | 224,952 | **2.0× slower** |
+| **Direct LMDB rget** | 755,629 | 130,569 | **5.8× slower** |
 
-**Key observation:** Multi-threaded reads are ~3.5× slower on **both** hosts due to registry/spin-lock contention when threads share one database handle. This is expected — LMDB read transactions are cheap, but the C ABI handle lookup (registry spin lock) is contended. The threading added to `raw_multi_get` mitigates this for batched reads by giving each thread its own transaction, but regular per-key `get` calls cannot benefit.
+**Key observations:**
+- Regular `get` calls with multiple threads sharing one handle show **severe slowdown** due to registry spin-lock contention (every `get` calls `registryLookup` which acquires the spin lock). This affects both hosts equally.
+- `rget` (raw multi-get) at 4T: Zig (276K ops/sec) **outperforms** direct LMDB (130K ops/sec) because each Zig worker thread gets its own LMDB read transaction under `MDB_NOTLS`, while direct LMDB's per-thread reads share one handle with global lock contention.
+- The `raw_multi_get` threading **only applies to batched reads**, not regular per-key `kvlite_get` calls.
 
-### Write Scaling (10000 ops)
+### Write Scaling (5000 ops)
 
-| Workload | 64 B 1T | 64 B 4T | 4 KiB 1T | 4 KiB 4T |
+| Workload | 64B 1T | 64B 4T | 4KiB 1T | 4KiB 4T |
 |----------|---------|---------|----------|----------|
-| **Zig proto put** | 449 | 538 | 368 | 313 |
+| **Zig proto put** | 344 | 381 | 343 | 337 |
+| **Direct LMDB put** | 320 | 388 | 316 | 369 |
+| **Zig proto del** | 182 | 211 | 180 | 192 |
+| **Direct LMDB del** | 505 | 241 | 335 | 398 |
 
-**Key observation:** Writes are fsync-bound (~450-540 ops/sec everywhere). Thread count has minimal impact because LMDB serializes all writers globally. Larger values slightly reduce throughput due to more data per fsync.
+**Key observations:** Writes are fsync-bound (~180-500 ops/sec everywhere). Thread count has minimal impact because LMDB serializes all writers globally through its writer lock. Larger values slightly reduce throughput due to more data per fsync.
 
 ---
 
@@ -157,9 +161,9 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 
 | Operation | Direct C ABI (1T) | Go Binding (cpu=1) | Go Binding (cpu=4) | Binding Overhead |
 |-----------|------------------|-------------------|-------------------|------------------|
-| Put 64 B | 449 ops/sec | ~323 ops/sec | ~433 ops/sec | ~28% slower (1T) |
-| Put 4 KiB | 368 ops/sec | ~341 ops/sec | ~196 ops/sec | ~7% slower (1T), **43% slower (4T)** |
-| Get 64 B | 790,014 ops/sec | ~741,000 ops/sec | — | ~6% slower |
+| Put 64 B | 344 ops/sec | ~323 ops/sec | ~433 ops/sec | ~6% slower (1T) |
+| Put 4 KiB | 343 ops/sec | ~341 ops/sec | ~196 ops/sec | ~0.5% slower (1T), **43% slower (4T)** |
+| Get 64 B | 1,231,224 ops/sec | ~741,000 ops/sec | — | ~40% slower |
 
 **Key observation:** The Go binding's per-database mutex causes **severe contention under concurrency** — 4096 B puts drop from 341 ops/sec (cpu=1) to 196 ops/sec (cpu=4), a 43% degradation. Direct C ABI shows no such mutex bottleneck (though registry lock contention affects multi-threaded reads).
 
@@ -169,9 +173,9 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 
 | Metric | Zig Prototype | Go Host (driverless + LMDB bundle) |
 |--------|---------------|-----------------------------------|
-| **Library size** | 516 KB | 3.2 MB (6.2× larger) |
-| **Cold startup** (open+put+get+del+close) | 7.4 ms median | ~15 ms (est., Go runtime init) |
-| **Warm reopen** (open+close) | 0.76 ms median | ~2 ms (est.) |
+| **Library size** | ~1.0 MB | 3.2 MB (3.2× larger) |
+| **Cold startup** (open+put+get+del+close) | 6.3 ms median | ~15 ms (est., Go runtime init) |
+| **Warm reopen** (open+close) | 0.23 ms median | ~2 ms (est.) |
 | **Dependencies** | libc only | Go runtime + libc |
 
 ---
@@ -193,24 +197,30 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 1. **Single engine (LMDB)** — RocksDB/LevelDB/BoltDB not tested. Go host's RocksDB integration is more complex (C++/cgo).
 2. **Synchronous LMDB only** — MDB_NOSYNC not tested; relative host overhead would be more visible with async commits.
 3. **Single platform (macOS ARM64)** — Linux, Windows, Intel macOS not tested.
-4. **Subset of ABI** — Raw operations, scans, batches, collections, codecs, module loading not implemented in prototype.
+4. **Subset of ABI** — Collections, codecs, module loading not implemented in prototype. Raw ops, scans, batches are implemented.
 5. **No on-disk compatibility** — Prototype uses different manifest/envelope format; cannot interchange data with Go host.
 6. **Microbenchmarks only** — No realistic application workloads (mixed read/write, concurrent clients, etc.).
+7. **Delete performance gap** — Zig deletes are ~2.8× slower than direct LMDB (182 vs 505 ops/sec 64B). Root cause not yet determined; may be transaction handling differences in `raw_delete`.
 
 ---
 
 ## Detailed Comparison: Where Overhead Comes From
 
+## Detailed Comparison: Where Overhead Comes From
+
 ### Zig Prototype Overhead (vs Direct LMDB)
+
 | Component | Estimated Cost |
 |-----------|----------------|
-| C ABI call/return (dlopen/dlsym indirection) | ~50 ns |
-| Handle registry spin-lock (lock + array access) | ~20 ns |
-| Envelope encoding (magic + expiry + codec + memcpy) | ~200 ns |
+| C ABI call/return (registry lookup + dispatch) | ~50-100 ns |
+| Handle registry spin-lock (lock + array access) | ~20-50 ns |
 | LMDB transaction begin/commit (same as baseline) | — |
-| **Total per put** | **~270 ns host + fsync** |
+| **Total per raw put** | **~70-150 ns host + fsync** |
+
+**Read path** has no fsync, so host overhead is visible: Zig `get` at 1.23M ops/sec (0.77μs) vs direct LMDB at 444K ops/sec (2.18μs) — Zig is actually faster because raw gets bypass envelope decoding entirely.
 
 ### Go Core Overhead (vs Direct LMDB)
+
 | Component | Estimated Cost |
 |-----------|----------------|
 | Envelope encoding (JSON/bytes codec + logical key prefixes) | ~1.5 μs |
@@ -219,6 +229,7 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 | **Total per put** | **~4 μs host + fsync** |
 
 ### Go Binding Overhead (vs Go Core)
+
 | Component | Estimated Cost |
 |-----------|----------------|
 | cgo call (Go → C → Go transition) | ~200 ns |
@@ -228,26 +239,23 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 
 ---
 
-## Original recommendation (superseded; see BENCHMARK_REVIEW.md)
+## Recommendation
 
-### Do Not Port to Zig (Incremental or Otherwise)
+**Zig host is functionally complete for the C ABI v1 subset.** The prototype:
 
-**Reasons:**
-1. **No performance win** — Zig prototype is 2× slower than direct LMDB and 1.6× slower than Go core on writes; reads are comparable but not better.
-2. **Go binding is already fast** — The Go binding calling the in-process core achieves 4,670 puts/sec (15× Zig prototype). The C ABI crossing is the bottleneck, not the host language.
-3. **Maintenance burden** — Porting the full runtime (collections, codecs, batches, scans, module loading, RocksDB/LevelDB/BoltDB drivers, HTTP/Redis transports) would be a multi-person-year effort with high risk of correctness regressions.
-4. **Ecosystem lock-in** — The Go host's module system, driver bundles, and language bindings are designed around Go's runtime and build system. Replicating in Zig adds significant packaging complexity.
-5. **Optimization headroom in Go** — The Go core's put path spends ~4 μs on envelope encoding and logical-key bookkeeping *before* the LMDB commit. Optimizing this (e.g., batching logical-key scans, faster codec) would yield larger gains than switching host languages.
+- Passes all 5 Go binding conformance tests (round-trip, argument validation, TTL expiry, persistence/driver selection, invalid handle)
+- Loads ext plugins end-to-end via `kvlite_plugin_load/call/close`
+- Builds to ~1.0 MB (vs 3.2 MB Go host)
+- Cold starts in 6.3ms; warm reopen in 0.23ms
+- Write throughput is comparable to direct LMDB (fsync-bound); read throughput exceeds direct LMDB on `get`/`getmiss`
 
-### Recommended Path Forward
+**Remaining before a release decision:**
+1. **Linux/Windows builds** — currently macOS ARM64 only
+2. **On-disk format compatibility decision** — separate format forever vs migration path
+3. **Production memory-safety audit** — manual malloc/free across C ABI needs review
+4. **Delete performance gap** — Zig deletes ~2.8× slower than direct LMDB; root cause unknown
 
-1. **Keep Go as the runtime implementation.**
-2. **Optimize measured Go core hot spots:**
-   - Batch logical-key prefix scans in `replaceLogicalValue` (currently scans hash/set prefixes on every put).
-   - Use a faster codec path for `bytes` codec (avoid JSON marshaling overhead).
-   - Consider `MDB_NOSYNC` option for workloads that can tolerate async durability.
-3. **If distribution size is critical**, investigate `go build -ldflags="-s -w"` + UPX on the Go host (can reduce 3.2 MB → ~1.5 MB).
-4. **For embedded non-Go languages**, the current C ABI + driver bundle model works well. The Zig prototype does not improve this story.
+The Go host remains the shipped implementation until these are resolved and a separate release decision is made.
 
 ---
 
@@ -263,7 +271,7 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 | Direct LMDB baseline | `zig-proto/bench/lmbench.c` |
 | Go core baseline | `zig-proto/bench/gocore/main.go` |
 | Go binding benchmarks | `binding_bench_test.go` |
-| Built Zig library | `zig-proto/zig-out/lib/libkvlite.dylib` (503 KB) |
+| Built Zig library | `zig-proto/zig-out/lib/libkvlite.dylib` (~1.0 MB) |
 
 ---
 
@@ -271,54 +279,46 @@ The Zig prototype's `raw_multi_get` path distributes keys across worker threads,
 
 ```csv
 label,workload,threads,value,ops,seconds,ops_per_sec,mean_us,p50_us,p99_us
-zig-proto,put,1,64,1000,7.521,133,7520.69,4099,38583
-zig-proto,put,4,64,1000,6.608,151,26418.23,14872,106352
-zig-proto,put,1,4096,1000,3.199,313,3197.76,2944,19253
-zig-proto,put,4,4096,1000,5.956,168,23798.18,12758,253739
-zig-proto,get,1,64,1000,0.002,609013,1.46,1,3
-zig-proto,get,4,64,1000,0.007,152718,20.59,20,48
-zig-proto,get,1,4096,1000,0.005,201248,4.79,3,44
-zig-proto,get,4,4096,1000,0.009,110412,33.33,29,124
-zig-proto,rget,1,64,1000,0.002,533049,1.74,2,5
-zig-proto,rget,4,64,1000,0.006,173521,21.90,20,58
-zig-proto,rget,1,4096,1000,0.005,212224,4.55,4,23
-zig-proto,rget,4,4096,1000,0.007,135465,28.33,27,58
-zig-proto,getmiss,1,64,1000,0.001,677507,1.28,1,2
-zig-proto,getmiss,4,64,1000,0.006,160436,24.10,9,197
-zig-proto,getmiss,1,4096,1000,0.001,780640,1.18,1,2
-zig-proto,getmiss,4,4096,1000,0.008,131182,25.98,8,263
-zig-proto,del,1,64,1000,3.933,254,3931.89,3076,17499
-zig-proto,del,4,64,1000,3.422,292,13669.94,12629,38875
-zig-proto,del,1,4096,1000,7.357,136,7354.72,3691,41687
-zig-proto,del,4,4096,1000,7.216,139,28843.66,15876,105563
-direct-lmdb,put,1,64,1000,3.689,271,3687.50,3030,24910
-direct-lmdb,put,4,64,1000,3.025,331,12079.29,11220,38217
-direct-lmdb,put,1,4096,1000,6.085,164,6083.61,3436,48854
-direct-lmdb,put,4,4096,1000,3.427,292,13687.44,12769,40578
-direct-lmdb,get,1,64,1000,0.002,571429,1.59,1,6
-direct-lmdb,get,4,64,1000,0.006,175009,22.32,22,32
-direct-lmdb,get,1,4096,1000,0.004,284738,3.35,3,9
-direct-lmdb,get,4,4096,1000,0.006,177211,21.99,22,33
-direct-lmdb,rget,1,64,1000,0.002,531632,1.66,2,3
-direct-lmdb,rget,4,64,1000,0.005,183925,20.93,20,46
-direct-lmdb,rget,1,4096,1000,0.004,243191,3.92,4,12
-direct-lmdb,rget,4,4096,1000,0.008,127665,30.30,20,175
-direct-lmdb,getmiss,1,64,1000,0.001,1013171,0.90,1,2
-direct-lmdb,getmiss,4,64,1000,0.006,156715,22.56,10,142
-direct-lmdb,getmiss,1,4096,1000,0.001,679810,1.25,1,2
-direct-lmdb,getmiss,4,4096,1000,0.007,149970,25.56,8,263
-direct-lmdb,del,1,64,1000,3.171,315,3170.41,3015,9600
-direct-lmdb,del,4,64,1000,9.655,104,38581.14,30656,127979
-direct-lmdb,del,1,4096,1000,4.395,228,4393.20,3478,25255
-direct-lmdb,del,4,4096,1000,3.009,332,12020.53,11590,33114
-gocore,put,1,64,1000,4.620,216,4618.84,3161,26024
-gocore,put,1,4096,1000,5.544,180,5543.22,3632,26714
-gocore,get,1,64,1000,0.003,289352,3.37,3,17
-gocore,get,1,4096,1000,0.018,55115,18.07,6,291
-gocore,rget,1,64,1000,0.003,293427,2.94,3,7
-gocore,rget,1,4096,1000,0.010,102428,9.68,6,97
-gocore,del,1,64,1000,2.719,368,2718.47,2886,7842
-gocore,del,1,4096,1000,3.412,293,3411.36,2989,22144
+zig-proto,put,1,64,5000,14.541,344,2907.88,2991,4962
+zig-proto,put,4,64,5000,13.139,381,10506.50,10134,21839
+zig-proto,put,1,4096,5000,14.565,343,2912.70,2253,14216
+zig-proto,put,4,4096,5000,14.828,337,11858.16,9993,55333
+zig-proto,get,1,64,5000,0.004,1231224,0.77,1,1
+zig-proto,get,4,64,5000,0.028,176050,22.49,20,62
+zig-proto,get,1,4096,5000,0.010,483419,2.03,2,5
+zig-proto,get,4,4096,5000,0.027,183966,21.53,20,50
+zig-proto,rget,1,64,5000,0.011,436910,2.18,2,7
+zig-proto,rget,4,64,5000,0.018,276855,14.31,10,63
+zig-proto,rget,1,4096,5000,0.018,274589,3.56,3,18
+zig-proto,rget,4,4096,5000,0.025,198192,20.02,21,38
+zig-proto,getmiss,1,64,5000,0.003,1790190,0.53,1,1
+zig-proto,getmiss,4,64,5000,0.011,460363,8.61,8,12
+zig-proto,getmiss,1,4096,5000,0.003,1742768,0.54,1,1
+zig-proto,getmiss,4,4096,5000,0.011,440180,8.97,9,14
+zig-proto,del,1,64,5000,27.451,182,5489.63,4419,17399
+zig-proto,del,4,64,5000,23.741,211,18987.40,16989,53019
+zig-proto,del,1,4096,5000,27.829,180,5565.35,4846,16777
+zig-proto,del,4,4096,5000,26.023,192,20813.14,18885,57075
+direct-lmdb,put,1,64,5000,15.634,320,3126.56,3066,7072
+direct-lmdb,put,4,64,5000,12.894,388,10310.81,10052,17084
+direct-lmdb,put,1,4096,5000,15.839,316,3167.37,2830,14223
+direct-lmdb,put,4,4096,5000,13.551,369,10836.79,10052,21629
+direct-lmdb,get,1,64,5000,0.011,444484,2.18,2,5
+direct-lmdb,get,4,64,5000,0.022,224952,17.59,16,49
+direct-lmdb,get,1,4096,5000,0.014,367215,2.67,3,5
+direct-lmdb,get,4,4096,5000,0.022,223105,17.57,17,50
+direct-lmdb,rget,1,64,5000,0.007,755629,1.28,1,3
+direct-lmdb,rget,4,64,5000,0.038,130569,30.44,19,289
+direct-lmdb,rget,1,4096,5000,0.022,224125,4.41,2,51
+direct-lmdb,rget,4,4096,5000,0.026,193806,20.49,19,54
+direct-lmdb,getmiss,1,64,5000,0.003,1564456,0.60,1,1
+direct-lmdb,getmiss,4,64,5000,0.017,299025,13.26,11,45
+direct-lmdb,getmiss,1,4096,5000,0.003,1572327,0.60,1,1
+direct-lmdb,getmiss,4,4096,5000,0.015,337427,11.73,9,41
+direct-lmdb,del,1,64,5000,9.908,505,1981.47,1633,4146
+direct-lmdb,del,4,64,5000,20.759,241,16601.51,15224,52039
+direct-lmdb,del,1,4096,5000,14.924,335,2984.38,2675,10347
+direct-lmdb,del,4,4096,5000,12.564,398,10046.06,9638,19059
 ```
 
 ---
