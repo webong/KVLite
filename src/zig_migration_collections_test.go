@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 )
 
 // This verifies Go's logical core over migrated Zig raw storage. It does not
@@ -39,7 +40,9 @@ func TestZigMigrationCollectionsViaGoCore(t *testing.T) {
 		t.Fatalf("json scalar = %#v, %v", user, err)
 	}
 	stored, err := db.GetStoredValue(ctx, "user")
-	if err != nil || stored.Codec != "json" {
+	if err != nil || stored.Codec != "json" ||
+		stored.ExpiresAt <= time.Now().Add(23*time.Hour).UnixNano() ||
+		stored.ExpiresAt >= time.Now().Add(25*time.Hour).UnixNano() {
 		t.Fatalf("json codec = %#v, %v", stored, err)
 	}
 	binary, err := db.GetBytes(ctx, string([]byte{0xff, 0}))

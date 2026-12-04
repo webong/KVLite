@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	_ "github.com/webong/kvlite/extensions/lmdb"
 	"kvlite"
@@ -25,9 +26,9 @@ func main() {
 			panic(err)
 		}
 	}
-	must(db.Put(ctx, "user", map[string]string{"name": "Ada"}))         // json codec
-	must(db.PutBytes(ctx, string([]byte{0xff, 0}), []byte{0, 1, 0xff})) // bytes codec
-	must(db.HSet(ctx, "profile", "name", "Ada"))
+	must(db.Put(ctx, "user", map[string]string{"name": "Ada"}, kvlite.TTL(24*time.Hour))) // json codec + expiry
+	must(db.PutBytes(ctx, string([]byte{0xff, 0}), []byte{0, 1, 0xff}))                   // bytes codec
+	must(db.HSet(ctx, "profile", "name", "Ada", kvlite.TTL(24*time.Hour)))
 	_, err = db.SAdd(ctx, "roles", "admin", "")
 	must(err)
 	_, err = db.RPush(ctx, "queue", "first", "second")

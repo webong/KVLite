@@ -93,6 +93,13 @@ jobs:
           cd zig-proto
           zig build -Doptimize=ReleaseFast -Dtarget=x86_64-windows-gnu
           test -f zig-out/bin/kvlite.dll
+      - name: Run Windows C ABI conformance
+        shell: msys2 {0}
+        run: |
+          cd zig-proto
+          gcc -O2 -Wall -Wextra -pthread -o bin/conformance.exe bench/conformance.c
+          KVLITE_READ_THREADS=1 bin/conformance.exe "$(cygpath -w "$PWD/zig-out/bin/kvlite.dll")"
+          KVLITE_READ_THREADS=4 bin/conformance.exe "$(cygpath -w "$PWD/zig-out/bin/kvlite.dll")"
       - name: Run Zig binding subset
         shell: msys2 {0}
         run: |

@@ -1,15 +1,28 @@
 /* ABI smoke/conformance checks against an isolated database.
- * cc -O2 -Wall -Wextra -I../capi -o bin/conformance bench/conformance.c -ldl
+ * cc -O2 -Wall -Wextra -pthread -o bin/conformance bench/conformance.c -ldl
  * bin/conformance zig-out/lib/libkvlite.dylib
  */
 #include "../../capi/kvlite.h"
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+#define dlopen(path, flags) ((void *)LoadLibraryA(path))
+#define dlsym(handle, name) ((void *)GetProcAddress((HMODULE)(handle), (name)))
+#define dlclose(handle) FreeLibrary((HMODULE)(handle))
+#define unlink _unlink
+#define rmdir _rmdir
+#else
+#include <dlfcn.h>
 #include <unistd.h>
+#endif
 
 typedef struct {
     const void *key;
@@ -59,10 +72,46 @@ static void *race_get(void *arg) {
     return NULL;
 }
 
+static int make_temp_dir(char *path, size_t capacity) {
+#ifdef _WIN32
+    char root[MAX_PATH], file[MAX_PATH];
+    DWORD length = GetTempPathA(sizeof(root), root);
+    if (length == 0 || length >= sizeof(root) ||
+        GetTempFileNameA(root, "kvl", 0, file) == 0) return -1;
+    if (!DeleteFileA(file) || !CreateDirectoryA(file, NULL) ||
+        strlen(file) >= capacity) return -1;
+    strcpy(path, file);
+    return 0;
+#else
+    const char *template = "/tmp/kvlite-conformance-XXXXXX";
+    if (strlen(template) >= capacity) return -1;
+    strcpy(path, template);
+    return mkdtemp(path) ? 0 : -1;
+#endif
+}
+
+static int remove_temp_dir(const char *path) {
+    const char *files[] = {"data.mdb", "lock.mdb", "KVLITE-ZIG-PROTO-MANIFEST.json"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char name[1024];
+        if (snprintf(name, sizeof(name), "%s/%s", path, files[i]) >= (int)sizeof(name))
+            return -1;
+        if (unlink(name) != 0) return -1;
+    }
+    return rmdir(path);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: conformance <library>\n"); return 2; }
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
+    if (!lib) {
+#ifdef _WIN32
+        fprintf(stderr, "LoadLibrary failed: %lu\n", (unsigned long)GetLastError());
+#else
+        fprintf(stderr, "dlopen: %s\n", dlerror());
+#endif
+        return 2;
+    }
     char *error = NULL;
     int checks = 0;
     free_fn release = NULL;
@@ -78,8 +127,8 @@ int main(int argc, char **argv) {
     LOAD(raw_scan_next, scan_next_fn);
     LOAD(raw_scan_close, scan_close_fn);
 
-    char path[] = "/tmp/kvlite-conformance-XXXXXX";
-    REQUIRE(mkdtemp(path) != NULL);
+    char path[512];
+    REQUIRE(make_temp_dir(path, sizeof(path)) == 0);
     unsigned long long db = 0;
     REQUIRE(open_with_driver(path, "lmdb", &db, &error) == KVLITE_OK);
     unsigned long long empty_cursor = 0;
@@ -183,9 +232,10 @@ int main(int argc, char **argv) {
     }
     printf("conformance,total=%d,passed=%d,result=PASS\n", checks, checks);
     dlclose(lib);
-    /* Keep cleanup scoped to this mkdtemp-created directory. */
-    char command[256];
-    snprintf(command, sizeof(command), "rm -rf '%s'", path);
-    if (system(command) != 0) return 2;
+    /* Delete only the files created inside this test's private directory. */
+    if (remove_temp_dir(path) != 0) {
+        fprintf(stderr, "cleanup failed: %s\n", path);
+        return 2;
+    }
     return 0;
 }
