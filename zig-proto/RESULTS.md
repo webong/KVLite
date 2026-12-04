@@ -17,7 +17,7 @@
 
 ## Executive Summary
 
-The Zig prototype passed five Go binding tests and a 94-check C ABI test on macOS ARM64. The same 94 C checks passed under Rosetta macOS x86-64 and in ARM64 and emulated x86-64 Linux glibc containers; a Go-written ext guest completed five calls through the Zig host on macOS ARM64. This is **not full correctness parity** with the Go host. Performance vs direct LMDB is mixed:
+The Zig prototype passed five Go binding tests and a 98-check C ABI test on macOS ARM64. The current 98 checks also passed under emulated Linux x86-64; an earlier 94-check suite passed under Rosetta macOS x86-64 and Linux ARM64. A Go-written ext guest completed five calls through the Zig host on macOS ARM64 and Windows x86-64. This is **not full correctness parity** with the Go host. Performance vs direct LMDB is mixed:
 
 - **Writes:** Zig prototype (~343 ops/sec put, ~182 ops/sec del) is comparable to direct LMDB (~316-320 ops/sec put, ~335-505 ops/sec del). All writes are fsync-bound; host overhead is negligible compared to LMDB commit cost.
 - **Reads:** Zig prototype outperforms direct LMDB on `get` (1.23M vs 444K ops/sec for 64B) and `getmiss` (1.79M vs 1.56M ops/sec), but direct LMDB leads on `rget` (755K vs 436K ops/sec). Reads have no fsync, so host overhead is visible.
@@ -33,7 +33,7 @@ The Zig prototype passed five Go binding tests and a 94-check C ABI test on macO
 | Test Suite | Zig Prototype | Go Host (via binding) |
 |------------|---------------|----------------------|
 | Go binding subset | 5 tests passed | Comparison test requires `KVLITE_GO_LIBRARY` |
-| C ABI raw/batch/scan test | 94 checks on macOS ARM64, Rosetta x86-64, Linux ARM64, emulated Linux x86-64 | Not run on Go; multi-get is Zig-only |
+| C ABI raw/batch/scan test | Current 98 checks on macOS ARM64 and emulated Linux x86-64; earlier 94 on Rosetta x86-64, Linux ARM64 and native Windows x86-64 | Not run on Go; multi-get is Zig-only |
 | Cross-host storage | Both directions reject the other host's directory | Migration/interchange not established |
 
 The C test is `bench/conformance.c`; `bench/cbench.c` is **only a workload
@@ -216,9 +216,9 @@ measurements with the 5,000-op matrix; no mutex causality is established.
 
 1. **Single engine (LMDB)** — RocksDB/LevelDB/BoltDB not tested. Go host's RocksDB integration is more complex (C++/cgo).
 2. **Synchronous LMDB only** — MDB_NOSYNC not tested; relative host overhead would be more visible with async commits.
-3. **Platform** — macOS ARM64, Rosetta macOS x86-64, Linux ARM64/glibc, and emulated Linux x86-64/glibc C-ABI tests pass; native x86-64 performance is not tested. `x86_64-windows-gnu` cross-builds using a host-side `LoadLibraryW` shim ([ext#260](https://github.com/webong/ext/issues/260)); the Go binding subset passed on a real Windows runner, but Windows C-ABI and guest checks remain pending.
+3. **Platform** — macOS ARM64, Rosetta macOS x86-64, Linux ARM64/glibc, and emulated Linux x86-64/glibc C-ABI tests pass; native x86-64 performance is not tested. The `x86_64-windows-gnu` host uses a local `LoadLibraryW` shim ([ext#260](https://github.com/webong/ext/issues/260)); a real Windows runner passed 94/94 C-ABI checks with one and four read threads, five Go binding tests, and five Go-written guest calls. Windows migration tooling and ext-go guest binding coverage are still outstanding.
 4. **Subset of ABI** — Collections, codecs, module loading not implemented in prototype. Raw ops, scans, batches are implemented. The Go guest smoke fixture implements the ext C ABI directly; it does not prove a production guest built with ext-go bindings.
-5. **Limited on-disk migration** — two-way isolation passes; `tools/migrate_raw.c` copies and verifies raw Go LMDB records into a new Zig database on macOS ARM64, Linux ARM64 and emulated Linux x86-64. Binary scalar payload, 4 KiB raw record, multi-batch and empty-source tests pass. A macOS ARM64 fixture also migrates real Go-host JSON/bytes codecs, 24-hour scalar/hash expiry, and hash/set/list records; Go's logical core reads them back through Zig raw storage. Zig's own logical ABI still lacks collections and codecs, so this is not full feature migration.
+5. **Limited on-disk migration** — two-way isolation passes; `tools/migrate_raw.c` copies and verifies raw Go LMDB records into a new Zig database on macOS ARM64, Linux ARM64 and emulated Linux x86-64. Binary scalar payload, 4 KiB raw record, multi-batch and empty-source tests pass. A macOS ARM64 fixture also migrates real Go-host JSON/bytes/custom-codec envelopes, 24-hour scalar/hash expiry, and hash/set/list records; Go's logical core reads them back through Zig raw storage. Zig's `kvlite_get` now returns the serialized payload for JSON and custom codecs just like the Go C ABI, but Zig does not decode those codecs or expose collection operations, so this is not full feature migration.
 6. **Microbenchmarks only** — No realistic application workloads (mixed read/write, concurrent clients, etc.).
 7. **Delete variance** — the original 64B 1T sample showed a 2.8× gap; three sequential paired reruns were comparable. No persistent gap has been established.
 
@@ -242,8 +242,8 @@ reproduced here; filesystem variance remains substantial.
 
 Keep the Go host shipped. The new ABI tests caught a batch completion hang,
 incorrect LMDB cursor constants, and an atomic-apply missing-delete bug.
-Next gates: observe the non-gating Windows C-ABI and Go-guest CI checks,
-then make the job gating after passing consistently;
+Next gates: repeat Windows C-ABI and Go-guest CI checks, then make the job
+gating after passing consistently;
 test native x86-64 platforms;
 extend logical collections/codecs and migration validation; extend batched
 reads to mixed/large-value workloads. A Go-written ext guest has

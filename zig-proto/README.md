@@ -149,9 +149,10 @@ The destination is staged beside its target, verified against the source scan
 and published with a no-overwrite rename. The tool never writes source records
 (opening LMDB may touch reader-lock metadata). If staging cleanup fails, its
 path is printed for manual inspection.
-On Linux use `.so` paths. Windows is not yet supported by this Zig candidate.
-Windows x86-64 cross-builds with a local image-lookup shim; native runtime
-checks are still required, and upstream ext-zig support is tracked in
+On Linux use `.so` paths. The Zig candidate passed C-ABI, Go binding subset,
+and Go-written C-ABI guest tests on a real Windows x86-64 runner, but this
+POSIX migration tool does not support Windows. Windows uses a local
+image-lookup shim; upstream ext-zig support is tracked in
 [ext#260](https://github.com/webong/ext/issues/260).
 
 The collection migration fixture seeds a real Go LMDB database with JSON and

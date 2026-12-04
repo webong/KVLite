@@ -28,6 +28,7 @@ func main() {
 	}
 	must(db.Put(ctx, "user", map[string]string{"name": "Ada"}, kvlite.TTL(24*time.Hour))) // json codec + expiry
 	must(db.PutBytes(ctx, string([]byte{0xff, 0}), []byte{0, 1, 0xff}))                   // bytes codec
+	must(db.PutStoredValue(ctx, "opaque", "custom-codec", []byte{9, 8, 7}))
 	must(db.HSet(ctx, "profile", "name", "Ada", kvlite.TTL(24*time.Hour)))
 	_, err = db.SAdd(ctx, "roles", "admin", "")
 	must(err)

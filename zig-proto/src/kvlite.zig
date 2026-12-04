@@ -600,8 +600,9 @@ fn decodeEnvelope(data: []const u8) ?Envelope {
     if (!std.mem.eql(u8, data[0..4], &envelope_magic)) return null;
     const codec_length: usize = std.mem.readInt(u16, data[12..14], .big);
     if (data.len < envelope_header_size + codec_length) return null;
-    const codec = data[envelope_header_size .. envelope_header_size + codec_length];
-    if (!std.mem.eql(u8, codec, bytes_codec)) return null;
+    // Go's kvlite_get calls GetBytes, which returns the serialized payload
+    // regardless of the envelope codec. Codec dispatch belongs to the Go
+    // logical API, not to this C ABI byte-oriented accessor.
     return .{
         .expires_at = @bitCast(std.mem.readInt(u64, data[4..12], .big)),
         .payload = data[envelope_header_size + codec_length ..],

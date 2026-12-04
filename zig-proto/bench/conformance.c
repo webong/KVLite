@@ -122,6 +122,7 @@ int main(int argc, char **argv) {
     LOAD(close, close_fn);
     LOAD(raw_put, put_fn);
     LOAD(raw_get, get_fn);
+    LOAD(get, get_fn);
     LOAD(raw_apply, apply_fn);
     LOAD(raw_multi_get, multi_get_fn);
     LOAD(raw_scan_open, scan_open_fn);
@@ -147,6 +148,17 @@ int main(int argc, char **argv) {
     size_t len = 0;
     REQUIRE(raw_get(db, key, sizeof(key), &got, &len, &error) == KVLITE_OK);
     REQUIRE(len == sizeof(value) && memcmp(got, value, len) == 0);
+    release(got);
+
+    /* C ABI get returns payload bytes regardless of the envelope codec. */
+    static const unsigned char json_envelope[] = {
+        'K', 'V', 'L', '1', 0, 0, 0, 0, 0, 0, 0, 0, 0, 4,
+        'j', 's', 'o', 'n', '{', '}'
+    };
+    REQUIRE(raw_put(db, "\1json", 5, json_envelope, sizeof(json_envelope), &error) == KVLITE_OK);
+    got = NULL; len = 0;
+    REQUIRE(get(db, "json", 4, &got, &len, &error) == KVLITE_OK);
+    REQUIRE(len == 2 && memcmp(got, "{}", len) == 0);
     release(got);
 
     /* More than four results exercises all worker ranges and completion. */
