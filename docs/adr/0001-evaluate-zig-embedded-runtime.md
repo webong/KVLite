@@ -32,11 +32,13 @@ broader correctness audit are outstanding. The shipped Go host continues to
 support Windows. Keep the candidate CI job non-gating until repeat passes and
 the remaining release gates are addressed.
 
-An offline Go-LMDB → isolated Zig-LMDB raw-record migration is available in
-`zig-proto/tools/migrate_raw.c`. It verifies copied engine records without
-issuing source record writes. It rejects unknown storage kinds and malformed
-record shapes in a full preflight scan before staging, but does not yet apply
-Go's complete archive-level semantic validation. A fixture seeds real Go-host JSON/bytes
+An offline Go-LMDB → isolated Zig-LMDB migration is available through
+`zig-proto/tools/migrate_validated`: it calls Go's logical archive `Export`
+validator before the raw copier checks all stored record shapes. The copier
+verifies copied engine records without issuing source record writes and
+rejects unknown storage kinds or malformed encodings before staging. A
+fixture also refuses mixed logical types before creating a destination.
+A fixture seeds real Go-host JSON/bytes
 scalars and hash/set/list records and reads the migrated records through the
 Go logical core over Zig's raw ABI on macOS ARM64 and Linux ARM64. This proves
 record preservation, **not Zig-native logical feature parity**: Zig still

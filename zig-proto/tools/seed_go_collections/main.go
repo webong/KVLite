@@ -1,3 +1,5 @@
+//go:build kvlite_migration_tool
+
 // Seed a real Go-host LMDB database for cross-host migration tests.
 package main
 

@@ -141,17 +141,24 @@ records outside KVLite's logical keyspace are intentionally refused.
 ```bash
 cd zig-proto
 cc -O2 -Wall -Wextra -o bin/migrate_raw tools/migrate_raw.c -ldl
-./bin/migrate_raw /abs/path/to/go-lmdb-bundle.dylib \
-  zig-out/lib/libkvlite.dylib /abs/source-go-db /abs/new-zig-db
+cd ..
+go run -tags kvlite_migration_tool ./zig-proto/tools/migrate_validated \
+  /abs/path/to/zig-proto/bin/migrate_raw /abs/path/to/go-lmdb-bundle.dylib \
+  /abs/path/to/zig-proto/zig-out/lib/libkvlite.dylib \
+  /abs/source-go-db /abs/new-zig-db
+cd zig-proto
 python3 tools/test_migrate_raw.py bin/migrate_raw \
   /abs/path/to/go-lmdb-bundle.dylib zig-out/lib/libkvlite.dylib
 python3 tools/test_migrate_collections.py bin/migrate_raw \
   /abs/path/to/go-lmdb-bundle.dylib zig-out/lib/libkvlite.dylib
 ```
 
-This preflight is not Go archive-level semantic validation (such as mixed
-logical types, codec decoding, or UTF-8 codec names); keep the source offline
-through both scans. The destination is staged beside its target, verified against the source scan
+The validated wrapper first runs Go's logical `Export` preflight (rejecting
+mixed logical types and invalid codec metadata), then invokes the raw copier.
+`migrate_raw` alone only validates record shapes and is not the recommended
+user-facing command. Neither preflight decodes arbitrary user codec payloads;
+keep the source offline through all scans. The destination is staged beside
+its target, verified against the source scan
 and published with a no-overwrite rename. The tool never writes source records
 (opening LMDB may touch reader-lock metadata). If staging cleanup fails, its
 path is printed for manual inspection.
