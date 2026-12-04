@@ -76,6 +76,79 @@ static int next(host *h, unsigned long long cursor, void **key, size_t *key_len,
     return 1;
 }
 
+static unsigned int be32(const unsigned char *p) {
+    return ((unsigned int)p[0] << 24) | ((unsigned int)p[1] << 16) |
+           ((unsigned int)p[2] << 8) | p[3];
+}
+
+static int valid_envelope(const unsigned char *value, size_t length) {
+    if (length < 14 || memcmp(value, "KVL1", 4) != 0) return 0;
+    size_t codec_length = ((size_t)value[12] << 8) | value[13];
+    return codec_length > 0 && codec_length <= length - 14;
+}
+
+/* Reject storage kinds and corrupt encodings that the Go logical exporter
+ * cannot understand. This does not validate user codecs or semantic type
+ * collisions: the Go logical archive remains the authority for those.
+ */
+static int valid_record(const void *key_ptr, size_t key_length,
+                        const void *value_ptr, size_t value_length) {
+    if (!key_ptr || key_length < 1 || (!value_ptr && value_length)) return 0;
+    const unsigned char *key = key_ptr, *value = value_ptr;
+    if (key[0] == 1) return valid_envelope(value, value_length);
+    if (key[0] == 2 || key[0] == 3) {
+        if (key_length < 5 || (size_t)be32(key + 1) > key_length - 5) return 0;
+        return key[0] == 2 ? valid_envelope(value, value_length) :
+               value_length == 1 && value[0] == 1;
+    }
+    if (key[0] == 4) {
+        if (value_length < 4) return 0;
+        size_t count = be32(value), offset = 4;
+        if (count > (value_length - 4) / 4) return 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (offset > value_length || value_length - offset < 4) return 0;
+            size_t item_length = be32(value + offset);
+            offset += 4;
+            if (item_length > value_length - offset ||
+                !valid_envelope(value + offset, item_length)) return 0;
+            offset += item_length;
+        }
+        return offset == value_length;
+    }
+    if (key[0] == 5) {
+        if (value_length != 8) return 0;
+        /* Go's archive requires a strictly positive signed expiry. */
+        if (value[0] & 0x80) return 0;
+        for (size_t i = 0; i < 8; ++i) if (value[i]) return 1;
+        return 0;
+    }
+    return 0;
+}
+
+static int preflight(host *source, size_t *total) {
+    unsigned long long cursor = 0;
+    char *error = NULL;
+    if (status(source, source->scan_open(source->db, NULL, 0, &cursor, &error),
+               &error, "preflight scan open") != 0) return -1;
+    int ok = 0;
+    for (;;) {
+        void *key = NULL, *value = NULL;
+        size_t key_len = 0, value_len = 0;
+        int rc = next(source, cursor, &key, &key_len, &value, &value_len);
+        if (rc <= 0) { if (rc < 0) ok = -1; break; }
+        if (!valid_record(key, key_len, value, value_len)) {
+            fprintf(stderr, "unsupported or malformed source record at index %zu\n", *total);
+            ok = -1;
+        }
+        source->release(key);
+        source->release(value);
+        if (ok != 0) break;
+        ++*total;
+    }
+    if (status(source, source->scan_close(cursor, &error), &error, "preflight scan close") != 0) ok = -1;
+    return ok;
+}
+
 static void release_batch(host *source, kvlite_mutation *batch, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         source->release((void *)batch[i].key);
@@ -206,13 +279,16 @@ int main(int argc, char **argv) {
     if (lstat(target, &st) == 0 || errno != ENOENT) {
         fprintf(stderr, "destination must not exist: %s\n", target); return 2;
     }
-    if (!mkdtemp(staging)) { perror("staging directory"); return 2; }
     host src = {0}, dst = {0};
     int ok = -1;
     char *error = NULL;
-    size_t total = 0;
+    size_t total = 0, copied = 0;
+    int staged = 0;
     if (load(&src, argv[1]) != 0 || load(&dst, argv[2]) != 0) goto done;
     if (status(&src, src.open(source_path, "lmdb", &src.db, &error), &error, "source open") != 0) goto done;
+    if (preflight(&src, &total) != 0) goto done;
+    if (!mkdtemp(staging)) { perror("staging directory"); goto done; }
+    staged = 1;
     if (status(&dst, dst.open(staging, "lmdb", &dst.db, &error), &error, "destination open") != 0) goto done;
     char zig_manifest[PATH_MAX];
     if (snprintf(zig_manifest, sizeof(zig_manifest), "%s/KVLITE-ZIG-PROTO-MANIFEST.json", staging) >=
@@ -220,7 +296,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "destination library did not create a Zig prototype manifest\n");
         goto done;
     }
-    if (migrate(&src, &dst, &total) != 0 || verify(&src, &dst, total) != 0) goto done;
+    if (migrate(&src, &dst, &copied) != 0 || copied != total ||
+        verify(&src, &dst, total) != 0) goto done;
     ok = 0;
 done:
     if (dst.db && status(&dst, dst.close(dst.db, &error), &error, "destination close") != 0) ok = -1;
@@ -230,6 +307,6 @@ done:
         return 0;
     }
     if (ok == 0) perror("publish destination (must remain absent)");
-    remove_staging(staging);
+    if (staged) remove_staging(staging);
     return 1;
 }

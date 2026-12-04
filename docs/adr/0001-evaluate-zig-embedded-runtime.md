@@ -34,7 +34,9 @@ the remaining release gates are addressed.
 
 An offline Go-LMDB → isolated Zig-LMDB raw-record migration is available in
 `zig-proto/tools/migrate_raw.c`. It verifies copied engine records without
-issuing source record writes. A fixture now seeds real Go-host JSON/bytes
+issuing source record writes. It rejects unknown storage kinds and malformed
+record shapes in a full preflight scan before staging, but does not yet apply
+Go's complete archive-level semantic validation. A fixture seeds real Go-host JSON/bytes
 scalars and hash/set/list records and reads the migrated records through the
 Go logical core over Zig's raw ABI on macOS ARM64 and Linux ARM64. This proves
 record preservation, **not Zig-native logical feature parity**: Zig still

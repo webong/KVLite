@@ -131,8 +131,12 @@ zig-proto/bin/isolation zig-proto/zig-out/lib/libkvlite.dylib /abs/path/to/go-lm
 
 Run only with **no active writers** and a destination path that does not exist.
 Keep the Go source directory as a rollback copy. This tool copies and verifies
-raw LMDB records, including binary data, into a separately manifested Zig
-directory; it does **not** implement Zig logical collections/codecs.
+recognized KVLite LMDB records, including binary data, into a separately
+manifested Zig directory; it does **not** implement Zig logical
+collections/codecs. It rejects unknown storage kinds and malformed
+envelopes/list/set/expiry encodings in a complete source preflight scan
+**before** creating the destination staging directory. Arbitrary engine
+records outside KVLite's logical keyspace are intentionally refused.
 
 ```bash
 cd zig-proto
@@ -145,7 +149,9 @@ python3 tools/test_migrate_collections.py bin/migrate_raw \
   /abs/path/to/go-lmdb-bundle.dylib zig-out/lib/libkvlite.dylib
 ```
 
-The destination is staged beside its target, verified against the source scan
+This preflight is not Go archive-level semantic validation (such as mixed
+logical types, codec decoding, or UTF-8 codec names); keep the source offline
+through both scans. The destination is staged beside its target, verified against the source scan
 and published with a no-overwrite rename. The tool never writes source records
 (opening LMDB may touch reader-lock metadata). If staging cleanup fails, its
 path is printed for manual inspection.

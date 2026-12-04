@@ -101,12 +101,14 @@ def main():
         dest = Path(tmp) / "zig-db"
         source_handle = open_db(go, source)
         logical_key, logical_value = b"logical\x00key", b"value\x00binary"
-        raw_key, raw_value = b"\x02opaque\x00record", bytes(range(256)) * 16
+        raw_key = b"\x01opaque\x00record"
+        raw_value = b"KVL1" + b"\x00" * 8 + b"\x00\x05bytes" + bytes(range(256)) * 16
         put(go, source_handle, "kvlite_put", logical_key, logical_value)
         put(go, source_handle, "kvlite_raw_put", raw_key, raw_value)
         for index in range(257):  # cross two 128-mutation flush boundaries
             put(go, source_handle, "kvlite_raw_put",
-                b"\x03batch" + index.to_bytes(2, "big"), index.to_bytes(2, "big"))
+                b"\x01batch" + index.to_bytes(2, "big"),
+                b"KVL1" + b"\x00" * 8 + b"\x00\x05bytes" + index.to_bytes(2, "big"))
         close(go, source_handle)
         command = [str(tool), str(go_path), str(zig_path), str(source), str(dest)]
         subprocess.run(command, check=True)
@@ -116,7 +118,8 @@ def main():
         dst = open_db(zig, dest)
         assert get(zig, dst, "kvlite_get", logical_key) == logical_value
         assert get(zig, dst, "kvlite_raw_get", raw_key) == raw_value
-        assert get(zig, dst, "kvlite_raw_get", b"\x03batch" + (256).to_bytes(2, "big")) == (256).to_bytes(2, "big")
+        assert get(zig, dst, "kvlite_raw_get", b"\x01batch" + (256).to_bytes(2, "big")) == (
+            b"KVL1" + b"\x00" * 8 + b"\x00\x05bytes" + (256).to_bytes(2, "big"))
         close(zig, dst)
         src = open_db(go, source)
         assert get(go, src, "kvlite_get", logical_key) == logical_value
@@ -145,10 +148,36 @@ def main():
                                   str(source), str(wrong_host)],
                                  capture_output=True, text=True)
         assert invalid.returncode != 0 and not wrong_host.exists()
+
+        malformed = [
+            (b"\xffunsupported", b"opaque"),
+            (b"\x01broken-envelope", b"not KVL1"),
+            (b"\x04broken-list", b"\x00\x00\x00\x01\xff\xff\xff\xff"),
+            (b"\x05broken-expiry", b"\x00" * 8),
+        ]
+        for index, (key, value) in enumerate(malformed):
+            bad_source = Path(tmp) / f"bad-go-{index}"
+            bad_dest = Path(tmp) / f"bad-zig-{index}"
+            bad_handle = open_db(go, bad_source)
+            if index == 0:
+                for n in range(130):  # invalid record sorts after a full batch
+                    put(go, bad_handle, "kvlite_raw_put",
+                        b"\x01valid-" + n.to_bytes(2, "big"),
+                        b"KVL1" + b"\x00" * 8 + b"\x00\x05bytes" + b"v")
+            put(go, bad_handle, "kvlite_raw_put", key, value)
+            close(go, bad_handle)
+            rejected = subprocess.run([str(tool), str(go_path), str(zig_path),
+                                       str(bad_source), str(bad_dest)],
+                                      capture_output=True, text=True)
+            assert rejected.returncode != 0 and "malformed source record" in rejected.stderr, rejected.stderr
+            assert not bad_dest.exists()
+            bad_handle = open_db(go, bad_source)
+            assert get(go, bad_handle, "kvlite_raw_get", key) == value
+            close(go, bad_handle)
         assert not list(Path(tmp).glob(".kvlite-zig-migrate-*"))
         print("migration_smoke,logical_binary=PASS,raw_4KiB=PASS,batches=PASS,empty=PASS,isolation=PASS,"
               "source_unchanged=PASS,refuse_overwrite=PASS,refuse_unmanifested=PASS,"
-              "refuse_wrong_host=PASS,staging_cleanup=PASS")
+              "refuse_wrong_host=PASS,preflight_malformed=PASS,staging_cleanup=PASS")
 
 
 if __name__ == "__main__":
