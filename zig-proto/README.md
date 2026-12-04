@@ -141,6 +141,8 @@ cc -O2 -Wall -Wextra -o bin/migrate_raw tools/migrate_raw.c -ldl
   zig-out/lib/libkvlite.dylib /abs/source-go-db /abs/new-zig-db
 python3 tools/test_migrate_raw.py bin/migrate_raw \
   /abs/path/to/go-lmdb-bundle.dylib zig-out/lib/libkvlite.dylib
+python3 tools/test_migrate_collections.py bin/migrate_raw \
+  /abs/path/to/go-lmdb-bundle.dylib zig-out/lib/libkvlite.dylib
 ```
 
 The destination is staged beside its target, verified against the source scan
@@ -151,6 +153,11 @@ On Linux use `.so` paths. Windows is not yet supported by this Zig candidate.
 Windows x86-64 cross-builds with a local image-lookup shim; native runtime
 checks are still required, and upstream ext-zig support is tracked in
 [ext#260](https://github.com/webong/ext/issues/260).
+
+The collection migration fixture seeds a real Go LMDB database with JSON and
+bytes scalar codecs plus a hash, set, and list. After raw migration, Go's
+logical core reads them through Zig's `kvlite_raw_*` engine adapter. This
+verifies storage preservation, **not** a Zig-native collection/codec API.
 
 ## Run Benchmarks
 

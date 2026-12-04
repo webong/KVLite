@@ -52,6 +52,8 @@ jobs:
           cc -O2 -Wall -Wextra -o zig-proto/bin/migrate_raw zig-proto/tools/migrate_raw.c -ldl
           python3 zig-proto/tools/test_migrate_raw.py zig-proto/bin/migrate_raw \
             "$RUNNER_TEMP/libkvlite-go-lmdb.so" zig-proto/zig-out/lib/libkvlite.so
+          python3 zig-proto/tools/test_migrate_collections.py zig-proto/bin/migrate_raw \
+            "$RUNNER_TEMP/libkvlite-go-lmdb.so" zig-proto/zig-out/lib/libkvlite.so
       - name: Go-written ext guest
         run: |
           go build -buildmode=c-shared -o "$RUNNER_TEMP/kvlite-go-guest.so" ./zig-proto/bench/go_guest
