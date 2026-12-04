@@ -57,25 +57,11 @@ pub extern fn mdb_cursor_del(cursor: *Cursor, flags: c_uint) c_int;
 pub extern fn mdb_cursor_count(cursor: *Cursor, count: *usize) c_int;
 
 // Cursor operations.
-pub const FIRST: c_uint = 0x40000000;
-pub const FIRST_DUP: c_uint = 0x02;
-pub const GET_BOTH: c_uint = 0x03;
-pub const GET_BOTH_RANGE: c_uint = 0x04;
-pub const GET_CURRENT: c_uint = 0x05;
-pub const GET_MULTIPLE: c_uint = 0x06;
-pub const LAST: c_uint = 0x40000001;
-pub const LAST_DUP: c_uint = 0x07;
-pub const NEXT: c_uint = 0x08;
-pub const NEXT_DUP: c_uint = 0x09;
-pub const NEXT_MULTIPLE: c_uint = 0x0A;
-pub const NEXT_NODUP: c_uint = 0x0B;
-pub const PREV: c_uint = 0x0C;
-pub const PREV_DUP: c_uint = 0x0D;
-pub const PREV_MULTIPLE: c_uint = 0x0E;
-pub const PREV_NODUP: c_uint = 0x0F;
-pub const SET: c_uint = 0x10;
-pub const SET_KEY: c_uint = 0x11;
-pub const SET_RANGE: c_uint = 0x12;
+// MDB_cursor_op is a contiguous C enum starting at zero; these are not flags.
+pub const FIRST: c_uint = 0;
+pub const GET_CURRENT: c_uint = 4;
+pub const NEXT: c_uint = 8;
+pub const SET_RANGE: c_uint = 17;
 
 pub extern fn mdb_strerror(rc: c_int) [*:0]const u8;
 

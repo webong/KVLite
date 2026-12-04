@@ -61,6 +61,12 @@ fn compile_shared_library(source: &Path, path: &Path) {
         arguments.push(OsString::from("/nologo"));
         arguments.push(OsString::from("/LD"));
         arguments.push(OsString::from(format!("/Fe:{}", path.display())));
+        // cl otherwise writes mock_kvlite.obj into the shared working
+        // directory. Parallel tests can then race on that intermediate.
+        arguments.push(OsString::from(format!(
+            "/Fo:{}",
+            path.with_extension("obj").display()
+        )));
     } else if cfg!(target_os = "macos") {
         arguments.push(OsString::from("-dynamiclib"));
         arguments.push(OsString::from("-fPIC"));

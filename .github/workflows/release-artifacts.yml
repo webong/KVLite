@@ -92,7 +92,7 @@ jobs:
           # runner (itself retired August 2027). Revisit then.
           - os: macos-15-intel
             target: darwin-amd64
-          - os: macos-14
+          - os: macos-15
             target: darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:

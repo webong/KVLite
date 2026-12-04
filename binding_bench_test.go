@@ -102,7 +102,7 @@ func BenchmarkBindingGet(b *testing.B) {
 			b.SetBytes(int64(size))
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := db.GetBytes(benchKey(i%preloaded)); err != nil {
+				if _, err := db.GetBytes(benchKey(i % preloaded)); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -154,7 +154,7 @@ func BenchmarkBindingParallelGet(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				index := 0
 				for pb.Next() {
-					if _, err := db.GetBytes(benchKey(index%preloaded)); err != nil {
+					if _, err := db.GetBytes(benchKey(index % preloaded)); err != nil {
 						b.Fatal(err)
 					}
 					index++
