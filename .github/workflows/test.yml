@@ -10,6 +10,93 @@ permissions:
   contents: read
 
 jobs:
+  zig-candidate:
+    # Candidate only: never replaces or packages the shipped Go host.
+    name: Zig host ABI (Linux x86-64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - name: Install pinned Zig
+        run: |
+          curl --fail --location --retry 3 \
+            https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz \
+            -o "$RUNNER_TEMP/zig.tar.xz"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - name: Build and check C ABI
+        run: |
+          cd zig-proto
+          zig build -Doptimize=ReleaseFast
+          cc -O2 -Wall -Wextra -pthread -o bin/conformance bench/conformance.c -ldl
+          KVLITE_READ_THREADS=1 bin/conformance zig-out/lib/libkvlite.so
+          KVLITE_READ_THREADS=4 bin/conformance zig-out/lib/libkvlite.so
+      - name: Windows cross-build (runtime still unverified)
+        run: |
+          cd zig-proto
+          zig build -Doptimize=ReleaseFast -Dtarget=x86_64-windows-gnu \
+            -p "$RUNNER_TEMP/kvlite-windows"
+      - name: Compare Go binding subset and directory isolation
+        run: |
+          bash scripts/build-driver-artifact.sh lmdb c-shared "$RUNNER_TEMP/libkvlite-go-lmdb.so"
+          KVLITE_ZIG_LIBRARY=zig-proto/zig-out/lib/libkvlite.so \
+            KVLITE_GO_LIBRARY="$RUNNER_TEMP/libkvlite-go-lmdb.so" \
+            go test -run '^TestZigHost' -count=1 .
+          cc -O2 -Wall -Wextra -o zig-proto/bin/isolation zig-proto/bench/isolation.c -ldl
+          zig-proto/bin/isolation zig-proto/zig-out/lib/libkvlite.so \
+            "$RUNNER_TEMP/libkvlite-go-lmdb.so"
+      - name: Offline Go-to-Zig migration
+        run: |
+          cc -O2 -Wall -Wextra -o zig-proto/bin/migrate_raw zig-proto/tools/migrate_raw.c -ldl
+          python3 zig-proto/tools/test_migrate_raw.py zig-proto/bin/migrate_raw \
+            "$RUNNER_TEMP/libkvlite-go-lmdb.so" zig-proto/zig-out/lib/libkvlite.so
+      - name: Go-written ext guest
+        run: |
+          go build -buildmode=c-shared -o "$RUNNER_TEMP/kvlite-go-guest.so" ./zig-proto/bench/go_guest
+          cc -O2 -Wall -Wextra -o zig-proto/bin/plugin_smoke zig-proto/bench/plugin_smoke.c -ldl
+          zig-proto/bin/plugin_smoke zig-proto/zig-out/lib/libkvlite.so \
+            "$RUNNER_TEMP/kvlite-go-guest.so"
+
+  zig-candidate-windows:
+    # Real runtime coverage while Windows remains an unsupported candidate
+    # platform. Keep non-gating until the filesystem and binding checks pass.
+    name: Zig host ABI (Windows candidate)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - run: git config --global core.autocrlf false
+        shell: bash
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Install pinned Zig
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          Invoke-WebRequest -Uri 'https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip' -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'zig-x86_64-windows-0.17.1' | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Build Windows DLL
+        shell: msys2 {0}
+        run: |
+          cd zig-proto
+          zig build -Doptimize=ReleaseFast -Dtarget=x86_64-windows-gnu
+          test -f zig-out/bin/kvlite.dll
+      - name: Run Zig binding subset
+        shell: msys2 {0}
+        run: |
+          export KVLITE_ZIG_LIBRARY="$(cygpath -w "$PWD/zig-proto/zig-out/bin/kvlite.dll")"
+          go test -run '^TestZigHost' -count=1 -v .
+
   unit:
     name: Go unit tests (${{ matrix.os }})
     strategy:

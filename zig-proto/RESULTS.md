@@ -1,11 +1,11 @@
 # ADR 0001 Zig Prototype — Benchmark Results & Recommendation
 
-> **Benchmark audit, 2026-11-05:** The original performance interpretation and
-> "do not port" recommendation below are superseded. The Go-binding call path
-> and ~4,670 puts/sec claim were mischaracterized. Read the corrected,
-> like-for-like [benchmark review](BENCHMARK_REVIEW.md) before using these
-> numbers to make a porting decision. The original data remains below for
-> provenance, not as a validated Go-versus-Zig conclusion.
+> **Audit, 2026-12-04:** These are single-run measurements, not a controlled
+> release comparison. `rget` means random individual `kvlite_get` calls, NOT
+> `kvlite_raw_multi_get`. The older [benchmark review](BENCHMARK_REVIEW.md)
+> records a separate Go-host comparison; neither report establishes readiness.
+> The 5,000-op matrix predates the registry lifetime fixes in this change and
+> must be rerun before comparing current builds.
 
 **Date:** 2026-12-04  
 **Platform:** macOS (Apple M3 Pro)  
@@ -17,14 +17,14 @@
 
 ## Executive Summary
 
-The Zig prototype demonstrates **correctness parity** (all 5 Go binding tests pass) and **smaller library size** (~1 MB vs 3.2 MB Go host). Performance vs direct LMDB is mixed:
+The Zig prototype passed five Go binding tests and a 94-check C ABI test on macOS ARM64. The same 94 C checks passed under Rosetta macOS x86-64 and in ARM64 and emulated x86-64 Linux glibc containers; a Go-written ext guest completed five calls through the Zig host on macOS ARM64. This is **not full correctness parity** with the Go host. Performance vs direct LMDB is mixed:
 
 - **Writes:** Zig prototype (~343 ops/sec put, ~182 ops/sec del) is comparable to direct LMDB (~316-320 ops/sec put, ~335-505 ops/sec del). All writes are fsync-bound; host overhead is negligible compared to LMDB commit cost.
 - **Reads:** Zig prototype outperforms direct LMDB on `get` (1.23M vs 444K ops/sec for 64B) and `getmiss` (1.79M vs 1.56M ops/sec), but direct LMDB leads on `rget` (755K vs 436K ops/sec). Reads have no fsync, so host overhead is visible.
-- **Multi-threaded reads** (~4T) are ~3-7× slower than 1T on both hosts due to registry spin-lock contention when threads share one database handle. This affects both hosts equally.
+- **Multi-threaded individual reads** slow down in these small samples; no profiling identifies the cause.
 - **Library cold startup:** 6.3ms median; warm reopen: 0.23ms median.
 
-**Recommendation:** The Zig host is functionally complete for the C ABI v1 subset. Remaining work before a release decision: Linux/Windows builds, on-disk format compatibility decision, and production memory-safety audit. The ADR recommendation stands — the Go host remains the shipped implementation until the Zig host passes platform, migration, and binding checks.
+**Recommendation:** Keep Go shipped. Zig still needs compatibility, migration, platform/runtime, plugin-guest, and memory/concurrency checks.
 
 ---
 
@@ -32,13 +32,15 @@ The Zig prototype demonstrates **correctness parity** (all 5 Go binding tests pa
 
 | Test Suite | Zig Prototype | Go Host (via binding) |
 |------------|---------------|----------------------|
-| C ABI conformance (Go binding tests) | ✅ 5/5 PASS | ✅ 5/5 PASS (baseline) |
-| C ABI conformance (cbench real harness) | ✅ Harness restored; Go tests validate ABI | ✅ Same harness |
-| Cross-host data isolation | ✅ Different manifest files prevent confusion | ✅ Different manifest files |
+| Go binding subset | 5 tests passed | Comparison test requires `KVLITE_GO_LIBRARY` |
+| C ABI raw/batch/scan test | 94 checks on macOS ARM64, Rosetta x86-64, Linux ARM64, emulated Linux x86-64 | Not run on Go; multi-get is Zig-only |
+| Cross-host storage | Both directions reject the other host's directory | Migration/interchange not established |
 
-All 5 `TestZigHost*` Go binding tests pass: round-trip, argument validation, TTL expiry, persistence/driver selection, invalid handle. The C-level `cbench.c` harness was restored from commit 467b268 (replacing a 9-line stub); Go binding tests validate the same C ABI path.
+The C test is `bench/conformance.c`; `bench/cbench.c` is **only a workload
+and startup harness**, not a conformance test. The earlier "36/36" claim was
+unsupported. Five Go tests cover a limited logical subset.
 
-Both hosts correctly implement:
+The tested subset exercises (not an exhaustive cross-host proof):
 - ABI version 1, status codes 0/1/2/3
 - malloc'd error strings and value buffers freed by `kvlite_free`
 - Empty key / negative TTL rejection
@@ -101,7 +103,7 @@ ext serves purely as plugin loading infrastructure.
 
 **Key observations:**
 - Zig puts are **slightly faster than direct LMDB** on 64B (344 vs 320 ops/sec) and comparable on 4KiB (343 vs 316 ops/sec). Write throughput is dominated by LMDB's fsync-bound commit, not host overhead.
-- Zig deletes are **slower than direct LMDB** (182 vs 505 ops/sec 64B, 180 vs 335 ops/sec 4KiB). This is because `raw_delete` returns OK for missing keys after an aborted txn, while direct LMDB's del workload may differ in transaction handling. Investigate before production use.
+- Zig deletes were **slower than direct LMDB** in this original single-run matrix (182 vs 505 ops/sec 64B), but three subsequent paired 2,000-operation trials did **not** reproduce that gap (see below). Do not attribute a root cause to the original sample.
 - 4-thread write scaling is minimal on both hosts — LMDB serializes writers globally through its writer lock.
 
 ### Read Workloads (get/rget/getmiss) — 1 thread
@@ -118,17 +120,35 @@ ext serves purely as plugin loading infrastructure.
 
 **Key observations:**
 - Zig `get`/`getmiss` **outperforms direct LMDB** 2-3× on single-threaded reads (no fsync, so host overhead is visible).
-- Direct LMDB leads on `rget` (raw multi-get) at 1T (755K vs 436K ops/sec). Zig's `rget` uses individual `kvlite_raw_get` calls per key with registry spin-lock contention; direct LMDB reads directly.
-- Zig leads on `rget` at 4T (276K vs 130K ops/sec) because each thread gets its own LMDB read txn under `MDB_NOTLS`, avoiding global transaction contention.
-- Multi-threaded reads are slower on both hosts due to registry spin-lock contention (~3-7× slowdown at 4T).
+- `rget` is random individual logical gets, **not** a batch or raw get. Its 4T ordering cannot be attributed to Zig's batch worker threads.
+- The comparison uses separate single runs with short read phases; do not infer language/lock causes from these samples.
 
 ---
 
-## Threading Results (KVLITE_READ_THREADS)
+## Individual-call concurrency (NOT `raw_multi_get`)
 
-The Zig prototype's `raw_multi_get` path distributes keys across worker threads using `std.Thread.spawn` (Zig 0.17). Each worker opens its own LMDB read transaction under `MDB_NOTLS | RDONLY`. Completion is signaled via `std.atomic.Value(usize)` fetchAdd + load spin-wait — **not** keyed off `result.status` (since `OK == 0` previously caused infinite loops / early exits).
+`--threads` controls caller threads in the workload harness. Zig's
+`raw_multi_get` now reads `KVLITE_READ_THREADS` (1–4 internal workers, default
+4 for batches over four keys) and joins worker threads. The original completion
+counter waited for keys but counted workers, which could hang for batches over
+four; this was fixed and a 17-key test added. Both 1- and 4-worker configurations
+pass the C conformance checks.
 
-Thread count can be overridden via `KVLITE_READ_THREADS` environment variable. Default is capped at 4 threads; counts ≤ 4 use 1 thread per contiguous key range.
+### Actual batched raw reads (new harness; separate from historical matrix)
+
+`bench/batchbench.c` prepopulates one raw LMDB database via `raw_apply`, then
+compares `raw_multi_get` with individual `raw_get` on the same keys. On macOS
+ARM64, 4,096 keys × 500 rounds × 64-byte values, three sequential runs each:
+
+| Mode | Internal workers | Runs (million keys/s) | Median |
+|------|------------------|-----------------------|--------|
+| `raw_multi_get` | 1 | 5.32, 6.49, 6.47 | 6.47 |
+| `raw_multi_get` | 4 | 5.76, 5.74, 4.82 | 5.74 |
+| individual `raw_get` | n/a | 1.65, 1.68, 1.61 (paired with 1-worker runs) | 1.65 |
+
+This measures **batched reads**, not the earlier `rget` workload. For this
+shape, four internal threads did not improve throughput over one; the
+benchmark is not a mixed-load or cross-host comparison.
 
 ### Read Scaling (5000 ops, 64 B values)
 
@@ -139,10 +159,9 @@ Thread count can be overridden via `KVLITE_READ_THREADS` environment variable. D
 | **Direct LMDB get** | 444,484 | 224,952 | **2.0× slower** |
 | **Direct LMDB rget** | 755,629 | 130,569 | **5.8× slower** |
 
-**Key observations:**
-- Regular `get` calls with multiple threads sharing one handle show **severe slowdown** due to registry spin-lock contention (every `get` calls `registryLookup` which acquires the spin lock). This affects both hosts equally.
-- `rget` (raw multi-get) at 4T: Zig (276K ops/sec) **outperforms** direct LMDB (130K ops/sec) because each Zig worker thread gets its own LMDB read transaction under `MDB_NOTLS`, while direct LMDB's per-thread reads share one handle with global lock contention.
-- The `raw_multi_get` threading **only applies to batched reads**, not regular per-key `kvlite_get` calls.
+These are individual `kvlite_get` calls (sequential or random) and direct
+LMDB gets. They say nothing about internal batch threading. Profile and repeat
+before diagnosing concurrency bottlenecks.
 
 ### Write Scaling (5000 ops)
 
@@ -165,7 +184,8 @@ Thread count can be overridden via `KVLITE_READ_THREADS` environment variable. D
 | Put 4 KiB | 343 ops/sec | ~341 ops/sec | ~196 ops/sec | ~0.5% slower (1T), **43% slower (4T)** |
 | Get 64 B | 1,231,224 ops/sec | ~741,000 ops/sec | — | ~40% slower |
 
-**Key observation:** The Go binding's per-database mutex causes **severe contention under concurrency** — 4096 B puts drop from 341 ops/sec (cpu=1) to 196 ops/sec (cpu=4), a 43% degradation. Direct C ABI shows no such mutex bottleneck (though registry lock contention affects multi-threaded reads).
+These binding figures are from a different experiment and are not paired
+measurements with the 5,000-op matrix; no mutex causality is established.
 
 ---
 
@@ -196,66 +216,44 @@ Thread count can be overridden via `KVLITE_READ_THREADS` environment variable. D
 
 1. **Single engine (LMDB)** — RocksDB/LevelDB/BoltDB not tested. Go host's RocksDB integration is more complex (C++/cgo).
 2. **Synchronous LMDB only** — MDB_NOSYNC not tested; relative host overhead would be more visible with async commits.
-3. **Single platform (macOS ARM64)** — Linux, Windows, Intel macOS not tested.
-4. **Subset of ABI** — Collections, codecs, module loading not implemented in prototype. Raw ops, scans, batches are implemented.
-5. **No on-disk compatibility** — Prototype uses different manifest/envelope format; cannot interchange data with Go host.
+3. **Platform** — macOS ARM64, Rosetta macOS x86-64, Linux ARM64/glibc, and emulated Linux x86-64/glibc C-ABI tests pass; native x86-64 performance is not tested. `x86_64-windows-gnu` now cross-builds using a host-side `LoadLibraryW` shim ([ext#260](https://github.com/webong/ext/issues/260)), but no Windows runtime tests have passed.
+4. **Subset of ABI** — Collections, codecs, module loading not implemented in prototype. Raw ops, scans, batches are implemented. The Go guest smoke fixture implements the ext C ABI directly; it does not prove a production guest built with ext-go bindings.
+5. **Limited on-disk migration** — two-way isolation passes; `tools/migrate_raw.c` copies and verifies raw Go LMDB records into a new Zig database on macOS ARM64, Linux ARM64 and emulated Linux x86-64. Binary scalar payload, 4 KiB raw record, multi-batch and empty-source tests pass; collections and codecs remain unavailable through Zig's logical ABI, so this is not full feature migration.
 6. **Microbenchmarks only** — No realistic application workloads (mixed read/write, concurrent clients, etc.).
-7. **Delete performance gap** — Zig deletes are ~2.8× slower than direct LMDB (182 vs 505 ops/sec 64B). Root cause not yet determined; may be transaction handling differences in `raw_delete`.
-
----
-
-## Detailed Comparison: Where Overhead Comes From
-
-## Detailed Comparison: Where Overhead Comes From
-
-### Zig Prototype Overhead (vs Direct LMDB)
-
-| Component | Estimated Cost |
-|-----------|----------------|
-| C ABI call/return (registry lookup + dispatch) | ~50-100 ns |
-| Handle registry spin-lock (lock + array access) | ~20-50 ns |
-| LMDB transaction begin/commit (same as baseline) | — |
-| **Total per raw put** | **~70-150 ns host + fsync** |
-
-**Read path** has no fsync, so host overhead is visible: Zig `get` at 1.23M ops/sec (0.77μs) vs direct LMDB at 444K ops/sec (2.18μs) — Zig is actually faster because raw gets bypass envelope decoding entirely.
-
-### Go Core Overhead (vs Direct LMDB)
-
-| Component | Estimated Cost |
-|-----------|----------------|
-| Envelope encoding (JSON/bytes codec + logical key prefixes) | ~1.5 μs |
-| Logical-key bookkeeping (collection prefix scans on every put) | ~2 μs |
-| Context propagation + option parsing | ~0.5 μs |
-| **Total per put** | **~4 μs host + fsync** |
-
-### Go Binding Overhead (vs Go Core)
-
-| Component | Estimated Cost |
-|-----------|----------------|
-| cgo call (Go → C → Go transition) | ~200 ns |
-| Per-database mutex (lock/unlock) | ~50 ns |
-| Buffer copy (C.CBytes / C.CString) | ~100 ns |
-| **Total per put** | **~350 ns binding + 4 μs core + fsync** |
+7. **Delete variance** — the original 64B 1T sample showed a 2.8× gap; three sequential paired reruns were comparable. No persistent gap has been established.
 
 ---
 
 ## Recommendation
 
-**Zig host is functionally complete for the C ABI v1 subset.** The prototype:
+### Delete rerun (macOS ARM64, 64 B, 1 thread, 2,000 deletes)
 
-- Passes all 5 Go binding conformance tests (round-trip, argument validation, TTL expiry, persistence/driver selection, invalid handle)
-- Loads ext plugins end-to-end via `kvlite_plugin_load/call/close`
-- Builds to ~1.0 MB (vs 3.2 MB Go host)
-- Cold starts in 6.3ms; warm reopen in 0.23ms
-- Write throughput is comparable to direct LMDB (fsync-bound); read throughput exceeds direct LMDB on `get`/`getmiss`
+Both tools populate fresh databases, then delete existing logical keys with
+default synchronous commits. Three paired runs, no overlapping benchmarks:
 
-**Remaining before a release decision:**
-1. **Linux/Windows builds** — currently macOS ARM64 only
-2. **On-disk format compatibility decision** — separate format forever vs migration path
-3. **Production memory-safety audit** — manual malloc/free across C ABI needs review
-4. **Delete performance gap** — Zig deletes ~2.8× slower than direct LMDB; root cause unknown
+| Run | Zig C ABI | Direct LMDB |
+|-----|-----------|-------------|
+| 1 | 501 ops/s | 512 ops/s |
+| 2 | 472 ops/s | 422 ops/s |
+| 3 | 483 ops/s | 489 ops/s |
 
-The Go host remains the shipped implementation until these are resolved and a separate release decision is made.
+Medians: **483 vs 489 ops/s**. The original 5,000-op delete gap is not
+reproduced here; filesystem variance remains substantial.
+
+Keep the Go host shipped. The new ABI tests caught a batch completion hang,
+incorrect LMDB cursor constants, and an atomic-apply missing-delete bug.
+Next gates: observe the non-gating Windows binding CI run; add full Windows
+C-ABI and Go-guest checks, then make the job gating;
+test native x86-64 platforms;
+extend logical collections/codecs and migration validation; extend batched
+reads to mixed/large-value workloads. A Go-written ext guest has
+passed a five-operation smoke test, but is not a production driver.
+Registry lookups now pin active database operations. Close
+removes the handle and waits for active calls; an open scan keeps its database
+pinned and makes close return `INVALID_ARGUMENT` until the scan closes.
+The C suite includes a concurrent-close/read test, but this is **not a full
+memory-safety audit** (including allocator failure and adversarial stress).
+There is no measured basis for the earlier per-component nanosecond estimates.
 
 ---
 
@@ -265,7 +263,7 @@ The Go host remains the shipped implementation until these are resolved and a se
 |----------|----------|
 | Zig prototype source | `zig-proto/` |
 | ADR copy | `docs/adr/0001-evaluate-zig-embedded-runtime.md` |
-| Conformance tests (C) | `zig-proto/bench/cbench.c` |
+| Conformance tests (C) | `zig-proto/bench/conformance.c` |
 | Conformance tests (Go binding) | `zig_proto_test.go` |
 | Benchmark harness (shared) | `zig-proto/bench/workloads.h` |
 | Direct LMDB baseline | `zig-proto/bench/lmbench.c` |
