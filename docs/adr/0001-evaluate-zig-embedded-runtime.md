@@ -45,6 +45,51 @@ record preservation, **not Zig-native logical feature parity**: Zig still
 lacks the Go host's collection and codec APIs. Keep migration opt-in and
 reversible; do not reinterpret the source database in place.
 
+## Graduation plan: making Zig the shipped host
+
+"The host" that consumers load is the C-shared library installed from
+`dist/<version>/<target>/host/lib/libkvlite.<dylib|so>` / `kvlite.dll`
+(built today by `make release-c-shared` → `scripts/build-release.sh
+--component c-shared` from the Go `capi` package). Every language binding
+loads that library through `capi/kvlite.h`; the Zig candidate exports the same
+v1 surface from `zig-proto/zig-out/lib`. Switching hosts is therefore a
+release-engineering change plus validation gates — the Go *package*
+(`import "kvlite"`) remains an in-process Go library for Go users and is not
+"the host". The gates below are ordered; the default switches only when all of
+G1–G6 pass and a separate release decision lands (G7).
+
+- [ ] **G1 — Real bindings against the Zig library.** The Python/Rust/PHP/
+  Ruby/Node suites currently run against `lib/bindings/test-fixtures/
+  mock_kvlite.c`; only the Go binding tests point at the real Zig library.
+  Parametrize each binding suite with `KVLITE_*_LIBRARY` and run it against
+  the Zig build in CI.
+- [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
+  host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
+  header, checksums, and notice handling). Native-runner runtime validation is
+  required for macOS x86-64 and Linux x86-64 (today Rosetta/emulation only);
+  Windows x86-64 and macOS/Linux ARM64 are already native-verified.
+- [ ] **G3 — CLI and modules decision.** The release `host` component also
+  ships the `kvlite` CLI, which is a Go program that opens installed driver
+  modules through the runtime module loader. Decide and implement: port the
+  CLI to the Zig host, keep the Go CLI as a thin driver-module client, or
+  ship the CLI separately from the embedded host. Driver-module semantics
+  (catalog, verification) must keep working for whichever CLI ships.
+- [ ] **G4 — Migration shipped.** Bundle `zig-proto/tools/migrate_validated`
+  and its docs in release artifacts, document the Go→Zig procedure, rollback
+  (the source directory is never modified), and the current Windows gap.
+- [ ] **G5 — Candidate CI gating.** Make the Zig jobs (Linux x86-64, Windows,
+  plus a new macOS ARM64 job) required for release, after they pass
+  consistently.
+- [ ] **G6 — Assurance.** Memory-safety runs (ASAN/TSAN or valgrind) over the
+  conformance and stress suites; rerun the 5,000-op matrix on native x86-64
+  with current code; prove a guest built with the ext-go bindings loads
+  through the Zig host (direct C-ABI exports are proven; ext-go is not); land
+  upstream ext-zig Windows support ([ext#260](https://github.com/webong/ext/issues/260))
+  or keep the documented local shim.
+- [ ] **G7 — Cutover.** Flip `build-release.sh`'s default host to Zig, publish
+  a migration guide, keep the Go c-shared bundle available for one deprecation
+  window, then stop publishing it and update this ADR.
+
 ## Host/Guest Language Split
 
 | Component | Language | Mechanism |
