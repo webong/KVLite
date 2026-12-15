@@ -62,7 +62,10 @@ G1–G6 pass and a separate release decision lands (G7).
   Ruby/Node suites currently run against `lib/bindings/test-fixtures/
   mock_kvlite.c`; only the Go binding tests point at the real Zig library.
   Parametrize each binding suite with `KVLITE_*_LIBRARY` and run it against
-  the Zig build in CI.
+  the Zig build in CI. **Python is done** (2026-12-05): `run.sh` honors
+  `KVLITE_TEST_LIBRARY` + `KVLITE_TEST_DRIVER`, the suite and the
+  default-driver `real_native.py` path pass against the Zig library on macOS
+  ARM64 and run in the Linux CI job. Rust, PHP, Ruby, and Node remain.
 - [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
   host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
   header, checksums, and notice handling). Native-runner runtime validation is

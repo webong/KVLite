@@ -26,7 +26,10 @@ class NativeDatabaseTests(unittest.TestCase):
                 self.assertEqual(LibraryFinder.find(driver="leveldb"), (host if prefer_host else library).resolve())
 
     def test_json_and_binary_round_trip(self) -> None:
-        database = KVLite.open("/tmp/kvlite-python-mock", os.environ["KVLITE_TEST_LIBRARY"], driver="leveldb")
+        # The mock accepts any driver name; a real host library accepts the
+        # drivers it registers, so CI selects it with KVLITE_TEST_DRIVER.
+        driver = os.environ.get("KVLITE_TEST_DRIVER", "leveldb")
+        database = KVLite.open("/tmp/kvlite-python-mock", os.environ["KVLITE_TEST_LIBRARY"], driver=driver)
         self.addCleanup(database.close)
 
         database.put("user:101", {"id": 101, "name": "Ada"}, ttl_seconds=60)
@@ -40,7 +43,7 @@ class NativeDatabaseTests(unittest.TestCase):
         database.close()
 
         # `backend` remains an embedded-call compatibility alias.
-        legacy = KVLite.open("/tmp/kvlite-python-legacy-backend", os.environ["KVLITE_TEST_LIBRARY"], backend="leveldb")
+        legacy = KVLite.open("/tmp/kvlite-python-legacy-backend", os.environ["KVLITE_TEST_LIBRARY"], backend=driver)
         self.addCleanup(legacy.close)
 
 

@@ -64,6 +64,12 @@ jobs:
           cc -O2 -Wall -Wextra -o zig-proto/bin/plugin_smoke zig-proto/bench/plugin_smoke.c -ldl
           zig-proto/bin/plugin_smoke zig-proto/zig-out/lib/libkvlite.so \
             "$RUNNER_TEMP/kvlite-go-guest.so"
+      - name: Python ctypes binding against the Zig library (G1)
+        run: |
+          KVLITE_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
+            KVLITE_TEST_DRIVER=lmdb bash lib/bindings/python/tests/run.sh
+          KVLITE_LIBRARY_PATH="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
+            PYTHONPATH=lib/bindings/python/src python3 lib/bindings/python/tests/real_native.py
 
   zig-candidate-windows:
     # Real runtime coverage while Windows remains an unsupported candidate
