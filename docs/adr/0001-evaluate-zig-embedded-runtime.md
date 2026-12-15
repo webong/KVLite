@@ -65,7 +65,10 @@ G1–G6 pass and a separate release decision lands (G7).
   the Zig build in CI. **Python is done** (2026-12-05): `run.sh` honors
   `KVLITE_TEST_LIBRARY` + `KVLITE_TEST_DRIVER`, the suite and the
   default-driver `real_native.py` path pass against the Zig library on macOS
-  ARM64 and run in the Linux CI job. Rust, PHP, Ruby, and Node remain.
+  ARM64 and run in the Linux CI job. **Rust is done** (2026-12-05):
+  `native.rs` honors `KVLITE_RUST_TEST_LIBRARY` + `KVLITE_RUST_TEST_DRIVER`,
+  both native tests pass against the Zig library on macOS ARM64 and run in
+  the Linux CI job. PHP, Ruby, and Node remain.
 - [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
   host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
   header, checksums, and notice handling). Native-runner runtime validation is

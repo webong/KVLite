@@ -70,6 +70,12 @@ jobs:
             KVLITE_TEST_DRIVER=lmdb bash lib/bindings/python/tests/run.sh
           KVLITE_LIBRARY_PATH="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
             PYTHONPATH=lib/bindings/python/src python3 lib/bindings/python/tests/real_native.py
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust dynamic binding against the Zig library (G1)
+        run: |
+          KVLITE_RUST_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
+            KVLITE_RUST_TEST_DRIVER=lmdb \
+            cargo test --manifest-path lib/bindings/rust/Cargo.toml --test native
 
   zig-candidate-windows:
     # Real runtime coverage while Windows remains an unsupported candidate
