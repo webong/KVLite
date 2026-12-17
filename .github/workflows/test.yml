@@ -87,6 +87,13 @@ jobs:
           KVLITE_TEST_NATIVE_LIBRARY="$GITHUB_WORKSPACE/zig-proto/zig-out/lib/libkvlite.so" \
             KVLITE_TEST_NATIVE_DRIVER=lmdb \
             ruby -Ilib -e 'Dir["test/test_*.rb"].sort.each { |file| require File.expand_path(file) }'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Node N-API binding against the Zig library (G1)
+        run: |
+          KVLITE_NODE_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
+            KVLITE_TEST_DRIVER=lmdb bash lib/bindings/node/tests/run.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: Rust dynamic binding against the Zig library (G1)
         run: |

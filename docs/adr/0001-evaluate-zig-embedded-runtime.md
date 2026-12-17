@@ -76,7 +76,11 @@ G1–G6 pass and a separate release decision lands (G7).
   test honors `KVLITE_TEST_NATIVE_LIBRARY` + `KVLITE_TEST_NATIVE_DRIVER` and
   covers JSON/TTL, binary keys, delete/NotFound, argument validation, close,
   and reopen persistence; it passes against the Zig library on macOS ARM64 and
-  runs in the Linux CI job. Node remains.
+  runs in the Linux CI job. **Node is done** (2026-12-17): `run.sh` honors
+  `KVLITE_NODE_TEST_LIBRARY` + `KVLITE_TEST_DRIVER`; the N-API suite passes
+  against the Zig library on macOS ARM64 and runs in the Linux CI job.
+  G1 closes once these steps pass in CI; follow-up: run the same suites
+  against the Zig DLL in the Windows candidate job.
 - [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
   host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
   header, checksums, and notice handling). Native-runner runtime validation is
