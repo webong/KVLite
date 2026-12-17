@@ -77,11 +77,25 @@ class KVLiteNativeTest < Minitest::Test
     library = ENV["KVLITE_TEST_NATIVE_LIBRARY"]
     skip "set KVLITE_TEST_NATIVE_LIBRARY for bundle integration" if library.nil? || library.empty?
 
+    # A real host accepts only the drivers it registers (the Zig host: lmdb).
+    driver = ENV.fetch("KVLITE_TEST_NATIVE_DRIVER", "leveldb")
     Dir.mktmpdir("kvlite-ruby-real-") do |root|
-      db = KVLite.open(File.join(root, "db"), library_path: library, driver: "leveldb")
-      db.put("integration", { language: "ruby" })
+      db = KVLite.open(File.join(root, "db"), library_path: library, driver: driver)
+      db.put("integration", { language: "ruby" }, ttl_seconds: 60)
       assert_equal({ "language" => "ruby" }, db.get("integration"))
+      db.put_bytes("binary\0key", "value\0bytes")
+      assert_equal "value\0bytes".b, db.get_bytes("binary\0key")
+      db.delete_bytes("binary\0key")
+      assert_raises(KVLite::NotFoundError) { db.get_bytes("binary\0key") }
+      assert_raises(KVLite::InvalidArgumentError) { db.put_bytes("", "value") }
+      assert_raises(KVLite::InvalidArgumentError) { db.put("key", 1, ttl_seconds: -1) }
       db.close
+      db.close
+      assert_raises(KVLite::StorageError) { db.get("integration") }
+
+      reopened = KVLite.open(File.join(root, "db"), library_path: library, driver: driver)
+      assert_equal({ "language" => "ruby" }, reopened.get("integration"))
+      reopened.close
     end
   end
 

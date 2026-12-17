@@ -93,6 +93,7 @@ extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
 extern "c" fn readdir(dir: *anyopaque) ?*anyopaque;
 extern "c" fn closedir(dir: *anyopaque) c_int;
 extern "c" fn clock_gettime(clock: c_int, timestamp: *Timestamp) c_int;
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 // Layout is identical on the supported 64-bit targets (macOS, Linux glibc).
 const Timestamp = extern struct { seconds: isize, nanos: isize };
@@ -101,8 +102,17 @@ const Timestamp = extern struct { seconds: isize, nanos: isize };
 const CLOCK_REALTIME: c_int = 0;
 const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 1;
-const O_CREAT: c_int = if (builtin.os.tag == .macos) 0x200 else 0x40;
-const O_EXCL: c_int = if (builtin.os.tag == .macos) 0x800 else 0x80;
+const O_BINARY: c_int = if (builtin.os.tag == .windows) 0x8000 else 0;
+const O_CREAT: c_int = switch (builtin.os.tag) {
+    .macos => 0x200,
+    .windows => 0x0100,
+    else => 0x40,
+};
+const O_EXCL: c_int = switch (builtin.os.tag) {
+    .macos => 0x800,
+    .windows => 0x0400,
+    else => 0x80,
+};
 
 fn mallocOrDie(size: usize) [*]u8 {
     const block = malloc(size) orelse @panic("kvlite-zig-proto: out of memory");
@@ -169,6 +179,8 @@ const Database = struct {
     dbi: lmdb.DBI = 0,
     max_key_size: usize = 0,
     map_size: usize = default_map_size,
+    active_refs: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    open_scans: usize = 0, // protected by registry_lock
 };
 
 var registry_lock = std.atomic.Value(bool).init(false);
@@ -211,18 +223,41 @@ fn registryLookup(handle: u64) ?*Database {
     registryAcquire();
     defer registryRelease();
     if (handle == 0 or handle > registry_len) return null;
-    return registry_items.?[handle - 1];
+    const db = registry_items.?[handle - 1] orelse return null;
+    _ = db.active_refs.fetchAdd(1, .monotonic);
+    return db;
+}
+
+fn registryReleaseRef(db: *Database) void {
+    _ = db.active_refs.fetchSub(1, .release);
+}
+
+fn registryLookupScan(handle: u64) ?*Database {
+    registryAcquire();
+    defer registryRelease();
+    if (handle == 0 or handle > registry_len) return null;
+    const db = registry_items.?[handle - 1] orelse return null;
+    db.open_scans += 1;
+    _ = db.active_refs.fetchAdd(1, .monotonic);
+    return db;
+}
+
+fn registryReleaseScan(db: *Database) void {
+    registryAcquire();
+    db.open_scans -= 1;
+    registryRelease();
+    registryReleaseRef(db);
 }
 
 fn registryRemove(handle: u64) ?*Database {
     registryAcquire();
     defer registryRelease();
     if (handle == 0 or handle > registry_len) return null;
-    const db = registry_items.?[handle - 1];
-    if (db != null) registry_items.?[handle - 1] = null;
+    const db = registry_items.?[handle - 1] orelse return null;
+    if (db.open_scans != 0) return null;
+    registry_items.?[handle - 1] = null;
     return db;
 }
-
 // ---------------------------------------------------------------------------
 // Ext plugin host registry (ext_io, github.com/webong/ext/pkg/ext-zig).
 //
@@ -265,6 +300,8 @@ var plugin_registry_cap: usize = 0;
 const PluginSession = struct {
     library: ext.host.CShared,
     session: ext.host.Session,
+    active_refs: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    call_lock: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 };
 fn pluginRegistryInsert(ps: *PluginSession) u64 {
     pluginRegistryAcquire();
@@ -289,19 +326,18 @@ fn pluginRegistryLookup(handle: u64) ?*PluginSession {
     pluginRegistryAcquire();
     defer pluginRegistryRelease();
     if (handle == 0 or handle > plugin_registry_len) return null;
-    return plugin_registry_items.?[handle - 1];
+    const ps = plugin_registry_items.?[handle - 1] orelse return null;
+    _ = ps.active_refs.fetchAdd(1, .monotonic);
+    return ps;
 }
 
-fn pluginRegistryRemove(handle: u64) void {
+fn pluginRegistryRemove(handle: u64) ?*PluginSession {
     pluginRegistryAcquire();
     defer pluginRegistryRelease();
-    if (handle == 0 or handle > plugin_registry_len) return;
-    const ps = plugin_registry_items.?[handle - 1];
-    if (ps != null) {
-        plugin_registry_items.?[handle - 1] = null;
-        ps.?.session.deinit();
-        std.heap.page_allocator.destroy(ps.?);
-    }
+    if (handle == 0 or handle > plugin_registry_len) return null;
+    const ps = plugin_registry_items.?[handle - 1] orelse return null;
+    plugin_registry_items.?[handle - 1] = null;
+    return ps;
 }
 
 // ---------------------------------------------------------------------------
@@ -320,9 +356,21 @@ fn mkdirRecursive(path: []const u8, out_error: ?*?[*:0]u8) bool {
     }
     var buffer: [path_buffer_limit]u8 = undefined;
     var index: usize = 0;
-    if (path[0] == '/') index = 1;
+    if (comptime builtin.os.tag == .windows) {
+        if (path.len >= 3 and path[1] == ':' and std.fs.path.isSep(path[2])) {
+            index = 3; // Preserve C:\ rather than attempting to mkdir("C:").
+        } else if (path.len >= 2 and std.fs.path.isSep(path[0]) and std.fs.path.isSep(path[1])) {
+            // UNC root: preserve \\server\share before creating descendants.
+            index = 2;
+            var components: usize = 0;
+            while (index < path.len and components < 2) : (index += 1) {
+                if (std.fs.path.isSep(path[index])) components += 1;
+            }
+        } else if (std.fs.path.isSep(path[0])) index = 1;
+    } else if (path[0] == '/') index = 1;
     while (index <= path.len) {
-        const slash = std.mem.indexOfScalarPos(u8, path, index, '/') orelse path.len;
+        var slash = index;
+        while (slash < path.len and !std.fs.path.isSep(path[slash])) : (slash += 1) {}
         if (slash > 0) {
             @memcpy(buffer[0..slash], path[0..slash]);
             buffer[slash] = 0;
@@ -342,7 +390,7 @@ fn readSmallFile(path: []const u8, path_buffer: []u8, out_buffer: []u8) ?[]u8 {
     if (path.len + 1 > path_buffer.len) return null;
     @memcpy(path_buffer[0..path.len], path);
     path_buffer[path.len] = 0;
-    const fd = open(cPath(path_buffer[0 .. path.len + 1]), O_RDONLY);
+    const fd = open(cPath(path_buffer[0 .. path.len + 1]), O_RDONLY | O_BINARY);
     if (fd < 0) return null;
     defer _ = close(fd);
     const count = read(fd, out_buffer.ptr, out_buffer.len);
@@ -354,7 +402,7 @@ fn writeExclusiveFile(path: []const u8, path_buffer: []u8, contents: []const u8)
     if (path.len + 1 > path_buffer.len) return false;
     @memcpy(path_buffer[0..path.len], path);
     path_buffer[path.len] = 0;
-    const fd = open(cPath(path_buffer[0 .. path.len + 1]), O_WRONLY | O_CREAT | O_EXCL, @as(c_uint, 0o600));
+    const fd = open(cPath(path_buffer[0 .. path.len + 1]), O_WRONLY | O_CREAT | O_EXCL | O_BINARY, @as(c_uint, 0o600));
     if (fd < 0) return false;
     defer _ = close(fd);
     var written: usize = 0;
@@ -552,8 +600,9 @@ fn decodeEnvelope(data: []const u8) ?Envelope {
     if (!std.mem.eql(u8, data[0..4], &envelope_magic)) return null;
     const codec_length: usize = std.mem.readInt(u16, data[12..14], .big);
     if (data.len < envelope_header_size + codec_length) return null;
-    const codec = data[envelope_header_size .. envelope_header_size + codec_length];
-    if (!std.mem.eql(u8, codec, bytes_codec)) return null;
+    // Go's kvlite_get calls GetBytes, which returns the serialized payload
+    // regardless of the envelope codec. Codec dispatch belongs to the Go
+    // logical API, not to this C ABI byte-oriented accessor.
     return .{
         .expires_at = @bitCast(std.mem.readInt(u64, data[4..12], .big)),
         .payload = data[envelope_header_size + codec_length ..],
@@ -665,10 +714,11 @@ fn openImpl(
 }
 
 fn closeExport(handle: u64, out_error: ?*?[*:0]u8) callconv(.c) c_int {
-    const db = registryLookup(handle) orelse {
-        setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
+    const db = registryRemove(handle) orelse {
+        setError(out_error, "kvlite: invalid or busy database handle {d} (close any open scans first)", .{handle});
         return INVALID_ARGUMENT;
     };
+    while (db.active_refs.load(.acquire) != 0) std.atomic.spinLoopHint();
     lmdb.mdb_env_close(db.env);
     free(toFree(@ptrCast(db)));
     return OK;
@@ -687,6 +737,7 @@ fn putExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (key_length == 0) {
         setError(out_error, "kvlite: invalid argument: key is required", .{});
         return INVALID_ARGUMENT;
@@ -781,6 +832,7 @@ fn getExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (out_value == null or out_length == null) {
         setError(out_error, "kvlite: invalid argument: output value and length are required", .{});
         return INVALID_ARGUMENT;
@@ -884,6 +936,7 @@ fn deleteExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (key_length == 0) {
         setError(out_error, "kvlite: invalid argument: key is required", .{});
         return INVALID_ARGUMENT;
@@ -953,6 +1006,7 @@ fn rawPutExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (key_length == 0) {
         setError(out_error, "kvlite: invalid argument: key is required", .{});
         return INVALID_ARGUMENT;
@@ -1008,6 +1062,7 @@ fn rawGetExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (out_value == null or out_length == null) {
         setError(out_error, "kvlite: invalid argument: output value and length are required", .{});
         return INVALID_ARGUMENT;
@@ -1070,6 +1125,7 @@ fn rawDeleteExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (key_length == 0) {
         setError(out_error, "kvlite: invalid argument: key is required", .{});
         return INVALID_ARGUMENT;
@@ -1133,6 +1189,7 @@ fn rawApplyExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (count == 0) return OK;
     if (mutations == null) {
         setError(out_error, "kvlite: invalid argument: mutations array is required", .{});
@@ -1148,7 +1205,7 @@ fn rawApplyExport(
     const mut_ptr = @as(*const Mutation, @ptrCast(mutations.?));
     var i: usize = 0;
     while (i < count) : (i += 1) {
-        const mut = @as(*const Mutation, @ptrFromInt(@intFromPtr(mut_ptr) + i * @sizeOf(MultiGetResult)));
+        const mut = @as(*const Mutation, @ptrFromInt(@intFromPtr(mut_ptr) + i * @sizeOf(Mutation)));
         if (mut.key_length == 0) {
             lmdb.mdb_txn_abort(txn.?);
             setError(out_error, "kvlite: invalid argument: mutation {d} has empty key", .{i});
@@ -1178,12 +1235,7 @@ fn rawApplyExport(
         if (mut.is_delete != 0) {
             const rc = lmdb.mdb_del(txn.?, db.dbi, &key_val, null);
             if (lmdb.isError(rc)) {
-                if (rc == lmdb.NOTFOUND) {
-                    // Deleting a missing key succeeds (documented in kvlite.h); the
-                    // Go driver maps IsNotFound to nil the same way.
-                    lmdb.mdb_txn_abort(txn.?);
-                    return OK;
-                }
+                if (rc == lmdb.NOTFOUND) continue;
                 lmdb.mdb_txn_abort(txn.?);
                 if (mapStatusFor(rc, out_error)) |status| return status;
                 setError(out_error, "kvlite: LMDB raw_apply delete: {s}", .{std.mem.span(lmdb.mdb_strerror(rc))});
@@ -1214,6 +1266,7 @@ fn rawApplyExport(
 // Cursor must be released with kvlite_raw_scan_close.
 
 const ScanCursor = struct {
+    db: *Database,
     cursor: ?*lmdb.Cursor,
     txn: ?*lmdb.Txn,
     prefix_len: usize,
@@ -1257,13 +1310,6 @@ fn scanInsert(sc: *ScanCursor) u64 {
     return handle;
 }
 
-fn scanLookup(handle: u64) ?*ScanCursor {
-    scanAcquire();
-    defer scanRelease();
-    if (handle == 0 or handle > scan_len) return null;
-    return scan_items.?[handle - 1];
-}
-
 fn scanRemove(handle: u64) ?*ScanCursor {
     scanAcquire();
     defer scanRelease();
@@ -1280,10 +1326,12 @@ fn rawScanOpenExport(
     out_cursor: ?*u64,
     out_error: ?*?[*:0]u8,
 ) callconv(.c) c_int {
-    const db = registryLookup(handle) orelse {
+    const db = registryLookupScan(handle) orelse {
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    var scan_owned = false;
+    defer if (!scan_owned) registryReleaseScan(db);
     if (out_cursor == null) {
         setError(out_error, "kvlite: invalid argument: output cursor is required", .{});
         return INVALID_ARGUMENT;
@@ -1318,7 +1366,8 @@ fn rawScanOpenExport(
 
     // Position at prefix (or first if empty prefix).
     // We'll use SET_RANGE to find the first key >= prefix.
-    // The caller iterates with raw_scan_next and checks prefix themselves.
+    // raw_scan_next enforces the prefix boundary.
+    var initially_exhausted = false;
     if (prefix_length > 0) {
         var key_val = lmdb.Val{ .mv_size = prefix_length, .mv_data = @constCast(@ptrCast(prefix.?)) };
         var data_val = lmdb.Val{ .mv_size = 0, .mv_data = null };
@@ -1330,19 +1379,20 @@ fn rawScanOpenExport(
             setError(out_error, "kvlite: LMDB cursor position: {s}", .{std.mem.span(lmdb.mdb_strerror(rc))});
             return STORAGE_ERROR;
         }
-        // If NOTFOUND, cursor is at end; iteration will return NOT_FOUND immediately.
+        initially_exhausted = rc == lmdb.NOTFOUND;
     } else {
         // Empty prefix: position at first key using FIRST
         var key_val = lmdb.Val{ .mv_size = 0, .mv_data = null };
         var data_val = lmdb.Val{ .mv_size = 0, .mv_data = null };
         const rc = lmdb.mdb_cursor_get(cursor.?, &key_val, &data_val, lmdb.FIRST);
-        if (lmdb.isError(rc)) {
+        if (lmdb.isError(rc) and rc != lmdb.NOTFOUND) {
             lmdb.mdb_cursor_close(cursor.?);
             lmdb.mdb_txn_abort(txn.?);
             if (mapStatusFor(rc, out_error)) |status| return status;
             setError(out_error, "kvlite: LMDB cursor position: {s}", .{std.mem.span(lmdb.mdb_strerror(rc))});
             return STORAGE_ERROR;
         }
+        initially_exhausted = rc == lmdb.NOTFOUND;
     }
 
     // Store cursor and its read-only transaction together.
@@ -1354,14 +1404,16 @@ fn rawScanOpenExport(
     }
     const scan_db = @as(*ScanCursor, @ptrCast(@alignCast(mallocOrDie(@sizeOf(ScanCursor)))));
     scan_db.* = .{
+        .db = db,
         .cursor = cursor.?,
         .txn = txn.?,
         .prefix_len = prefix_length,
         .prefix = scan_prefix,
-        .exhausted = false,
+        .exhausted = initially_exhausted,
         .first_call = true,
     };
     out_cursor.?.* = scanInsert(scan_db);
+    scan_owned = true;
     return OK;
 }
 
@@ -1373,7 +1425,13 @@ fn rawScanNextExport(
     out_value_length: ?*usize,
     out_error: ?*?[*:0]u8,
 ) callconv(.c) c_int {
-    const scan = scanLookup(cursor_handle) orelse {
+    scanAcquire();
+    defer scanRelease();
+    const scan = if (cursor_handle != 0 and cursor_handle <= scan_len)
+        scan_items.?[cursor_handle - 1]
+    else
+        null;
+    const cursor = scan orelse {
         setError(out_error, "kvlite: invalid argument: invalid scan cursor handle {d}", .{cursor_handle});
         return INVALID_ARGUMENT;
     };
@@ -1381,8 +1439,7 @@ fn rawScanNextExport(
         setError(out_error, "kvlite: invalid argument: output key/value and lengths are required", .{});
         return INVALID_ARGUMENT;
     }
-    if (scan.exhausted) {
-        setError(out_error, "kvlite: key not found", .{});
+    if (cursor.exhausted) {
         return NOT_FOUND;
     }
 
@@ -1391,12 +1448,11 @@ fn rawScanNextExport(
 
     // First call uses GET_CURRENT since cursor is already positioned at first item.
     // Subsequent calls use NEXT.
-    const op = if (scan.first_call) lmdb.GET_CURRENT else lmdb.NEXT;
-    const rc = lmdb.mdb_cursor_get(scan.cursor.?, &key_val, &data_val, op);
+    const op = if (cursor.first_call) lmdb.GET_CURRENT else lmdb.NEXT;
+    const rc = lmdb.mdb_cursor_get(cursor.cursor.?, &key_val, &data_val, op);
     if (lmdb.isError(rc)) {
         if (rc == lmdb.NOTFOUND) {
-            scan.exhausted = true;
-            setError(out_error, "kvlite: key not found", .{});
+            cursor.exhausted = true;
             return NOT_FOUND;
         }
         if (mapStatusFor(rc, out_error)) |status| return status;
@@ -1405,18 +1461,16 @@ fn rawScanNextExport(
     }
 
     // Check prefix match if prefix was provided.
-    if (scan.prefix_len > 0) {
+    if (cursor.prefix_len > 0) {
         const key_data = @as([*]const u8, @ptrCast(key_val.mv_data.?))[0..key_val.mv_size];
-        if (key_data.len < scan.prefix_len) {
-            scan.exhausted = true;
-            setError(out_error, "kvlite: key not found", .{});
+        if (key_data.len < cursor.prefix_len) {
+            cursor.exhausted = true;
             return NOT_FOUND;
         }
-        if (scan.prefix) |prefix_ptr| {
-            const prefix_data = @as([*]u8, @ptrCast(prefix_ptr))[0..scan.prefix_len];
-            if (!std.mem.eql(u8, key_data[0..scan.prefix_len], prefix_data)) {
-                scan.exhausted = true;
-                setError(out_error, "kvlite: key not found", .{});
+        if (cursor.prefix) |prefix_ptr| {
+            const prefix_data = @as([*]u8, @ptrCast(prefix_ptr))[0..cursor.prefix_len];
+            if (!std.mem.eql(u8, key_data[0..cursor.prefix_len], prefix_data)) {
+                cursor.exhausted = true;
                 return NOT_FOUND;
             }
         }
@@ -1435,6 +1489,7 @@ fn rawScanNextExport(
     }
     out_value.?.* = @ptrCast(val_block);
     out_value_length.?.* = data_val.mv_size;
+    cursor.first_call = false;
 
     return OK;
 }
@@ -1456,6 +1511,7 @@ fn rawScanCloseExport(
     if (scan.prefix) |p| {
         free(p);
     }
+    registryReleaseScan(scan.db);
     free(toFree(@ptrCast(scan)));
     return OK;
 }
@@ -1476,21 +1532,11 @@ const MultiPutEntry = extern struct {
     value_length: usize,
 };
 
-// A contiguous key-range assigned to one worker thread during raw_multi_get.
-const ReadBatch = struct {
-    db: *Database,
-    results: *MultiGetResult,
-    start: usize,
-    end: usize,
-    done: *std.atomic.Value(usize),
-};
-
 fn readWorker(
     db: *Database,
     results: *MultiGetResult,
     start: usize,
     end: usize,
-    done: *std.atomic.Value(usize),
 ) void {
     var txn: ?*lmdb.Txn = null;
     if (lmdb.isError(lmdb.mdb_txn_begin(db.env, null, lmdb.NOTLS | lmdb.RDONLY, &txn)) or txn == null) {
@@ -1501,7 +1547,6 @@ fn readWorker(
             r.value = null;
             r.value_length = 0;
         }
-        _ = done.fetchAdd(1, .release);
         return;
     }
 
@@ -1541,7 +1586,6 @@ fn readWorker(
     }
 
     lmdb.mdb_txn_abort(txn.?);
-    _ = done.fetchAdd(1, .release);
 }
 
 fn rawMultiGetExport(
@@ -1554,6 +1598,7 @@ fn rawMultiGetExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (count == 0) return OK;
     if (results == null) {
         setError(out_error, "kvlite: invalid argument: results array is required", .{});
@@ -1583,45 +1628,41 @@ fn rawMultiGetExport(
         }
     }
 
-    // Determine thread count: cap at 4, use 1 thread for small counts.
+    // One database reference spans all workers and is released after join.
+    // A bad or absent environment value falls back to the default.
     const max_threads: usize = 4;
-    const thread_count: usize = if (count <= max_threads) 1 else max_threads;
+    const requested: usize = if (getenv("KVLITE_READ_THREADS")) |value|
+        std.fmt.parseUnsigned(usize, std.mem.span(value), 10) catch max_threads
+    else
+        max_threads;
+    const thread_count: usize = if (count <= max_threads) 1 else @max(1, @min(requested, max_threads));
+    if (thread_count == 1) {
+        readWorker(db, results.?, 0, count);
+    } else {
+        var threads: [max_threads]std.Thread = undefined;
+        var spawned: usize = 0;
 
-    var done = std.atomic.Value(usize).init(0);
+        // Split key ranges across worker threads.
+        var base: usize = 0;
+        var remaining: usize = count;
+        var t: usize = 0;
+        while (t < thread_count) : (t += 1) {
+            const per_thread = (remaining + (thread_count - t) - 1) / (thread_count - t);
+            const start = base;
+            const end = base + per_thread;
 
-    // Split key ranges across worker threads.
-    var base: usize = 0;
-    var remaining: usize = count;
-    var t: usize = 0;
-    while (t < thread_count) : (t += 1) {
-        if (remaining == 0) break;
-        const per_thread = (remaining + (thread_count - t) - 1) / (thread_count - t);
-        const start = base;
-        const end = base + per_thread;
+            // Spawn failure runs this range inline.
+            if (std.Thread.spawn(.{}, readWorker, .{ db, results.?, start, end })) |thread| {
+                threads[spawned] = thread;
+                spawned += 1;
+            } else |_| {
+                readWorker(db, results.?, start, end);
+            }
 
-        // Spawn worker; if spawning fails, fall back to inline execution.
-        const spawn_result = std.Thread.spawn(.{}, readWorker, .{
-            db,
-            results.?,
-            start,
-            end,
-            &done,
-        });
-        if (spawn_result) |_| {
-            // Thread running; nothing to do here.
-        } else |_| {
-            // Spawn failed: process this range inline.
-            readWorker(db, results.?, start, end, &done);
+            base = end;
+            remaining -= per_thread;
         }
-
-        base = end;
-        remaining -= per_thread;
-    }
-
-    // Spin-wait for all threads to signal completion via the atomic counter.
-    // Do NOT key off result.status (OK == 0, so status == 0 means done, not pending).
-    while (done.load(.acquire) < count) {
-        std.atomic.spinLoopHint();
+        for (threads[0..spawned]) |thread| thread.join();
     }
 
     // Check for storage errors after all threads have completed.
@@ -1647,6 +1688,7 @@ fn rawMultiPutExport(
         setError(out_error, "kvlite: invalid argument: invalid database handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer registryReleaseRef(db);
     if (count == 0) return OK;
     if (mutations == null) {
         setError(out_error, "kvlite: invalid argument: mutations array is required", .{});
@@ -1662,7 +1704,7 @@ fn rawMultiPutExport(
     const mut_ptr = @as(*const Mutation, @ptrCast(mutations.?));
     var i: usize = 0;
     while (i < count) : (i += 1) {
-        const mut = @as(*const Mutation, @ptrFromInt(@intFromPtr(mut_ptr) + i * @sizeOf(MultiGetResult)));
+        const mut = @as(*const Mutation, @ptrFromInt(@intFromPtr(mut_ptr) + i * @sizeOf(Mutation)));
         if (mut.key_length == 0) {
             lmdb.mdb_txn_abort(txn.?);
             setError(out_error, "kvlite: invalid argument: mutation {d} has empty key", .{i});
@@ -1692,12 +1734,7 @@ fn rawMultiPutExport(
         if (mut.is_delete != 0) {
             const rc = lmdb.mdb_del(txn.?, db.dbi, &key_val, null);
             if (lmdb.isError(rc)) {
-                if (rc == lmdb.NOTFOUND) {
-                    // Deleting a missing key succeeds (documented in kvlite.h); the
-                    // Go driver maps IsNotFound to nil the same way.
-                    lmdb.mdb_txn_abort(txn.?);
-                    return OK;
-                }
+                if (rc == lmdb.NOTFOUND) continue;
                 lmdb.mdb_txn_abort(txn.?);
                 if (mapStatusFor(rc, out_error)) |status| return status;
                 setError(out_error, "kvlite: LMDB raw_apply delete: {s}", .{std.mem.span(lmdb.mdb_strerror(rc))});
@@ -1745,6 +1782,44 @@ const kv_plugin_contract = ext.wire.Ref{
     .version = "v1",
 };
 
+// Zig 0.17's std.DynLib does not implement Windows. Keep ext's CShared and
+// Session as the plugin infrastructure; only the OS image/symbol lookup needs
+// a Windows-specific path until ext-zig supports it upstream. Loaded images
+// intentionally remain resident, matching ext.host.CShared.open.
+extern "kernel32" fn LoadLibraryW(path: [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn MultiByteToWideChar(code_page: u32, flags: u32, input: [*]const u8, input_len: c_int, output: [*]u16, capacity: c_int) callconv(.winapi) c_int;
+extern "kernel32" fn GetProcAddress(image: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+
+fn openPluginLibrary(path: []const u8) !ext.host.CShared {
+    if (comptime builtin.os.tag == .windows) {
+        if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.Invalid;
+        if (path.len >= 32767) return error.Invalid;
+        const storage = mallocOrDie((path.len + 1) * @sizeOf(u16));
+        defer free(toFree(storage));
+        const wide: [*]u16 = @ptrCast(@alignCast(storage));
+        const n = MultiByteToWideChar(65001, 0, path.ptr, @intCast(path.len), wide, @intCast(path.len));
+        if (n <= 0) return error.Invalid;
+        wide[@intCast(n)] = 0;
+        const image = LoadLibraryW(@ptrCast(wide)) orelse return error.NotFound;
+        const version_ptr = GetProcAddress(image, "ext_plugin_abi_version") orelse return error.Unsupported;
+        const create_ptr = GetProcAddress(image, "ext_plugin_open") orelse return error.Unsupported;
+        const invoke_ptr = GetProcAddress(image, "ext_plugin_call") orelse return error.Unsupported;
+        const release_ptr = GetProcAddress(image, "ext_plugin_close") orelse return error.Unsupported;
+        const version: *const fn () callconv(.c) u32 = @ptrCast(version_ptr);
+        const create: *const fn () callconv(.c) u64 = @ptrCast(create_ptr);
+        if (version() != 1) return error.Unsupported;
+        const handle = create();
+        if (handle == 0) return error.Denied;
+        return .{
+            .handle = handle,
+            .invoke = @ptrCast(invoke_ptr),
+            .release = @ptrCast(release_ptr),
+        };
+    } else {
+        return ext.host.CShared.open(path);
+    }
+}
+
 // Response types for plugin calls, encoded via ext.wire.encode.
 const PluginErrorBody = struct {
     code: []const u8,
@@ -1765,7 +1840,7 @@ fn pluginLoadExport(
     }
     const path_slice = std.mem.span(path.?);
 
-    const library = ext.host.CShared.open(path_slice) catch |err| {
+    const library = openPluginLibrary(path_slice) catch |err| {
         setError(out_error, "kvlite: plugin load failed: {s}", .{@errorName(err)});
         return STORAGE_ERROR;
     };
@@ -1832,6 +1907,9 @@ fn pluginCallExport(
         setError(out_error, "kvlite: invalid argument: invalid plugin handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
+    defer _ = ps.active_refs.fetchSub(1, .release);
+    while (ps.call_lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    defer ps.call_lock.store(false, .release);
     if (operation == null or request == null or out_response == null or out_response_length == null) {
         setError(out_error, "kvlite: invalid argument: operation, request, out_response, and out_response_length are required", .{});
         return INVALID_ARGUMENT;
@@ -1839,13 +1917,16 @@ fn pluginCallExport(
     const op = std.mem.span(operation.?);
     const request_json = std.mem.span(request.?);
 
-    const payload = ext.wire.decode(std.heap.page_allocator, request_json) catch |err| {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const payload = ext.wire.decode(allocator, request_json) catch |err| {
         setError(out_error, "kvlite: invalid request JSON: {s}", .{@errorName(err)});
         return INVALID_ARGUMENT;
     };
 
     const result = ps.session.callRaw(
-        std.heap.page_allocator,
+        allocator,
         kv_plugin_contract,
         op,
         payload,
@@ -1858,21 +1939,22 @@ fn pluginCallExport(
     const response_json = switch (result) {
         .remote => |e| blk: {
             const err_resp = PluginErrorResponse{ .err = .{ .code = e.code, .message = e.message } };
-            break :blk ext.wire.encode(std.heap.page_allocator, err_resp) catch |enc_err| {
+            break :blk ext.wire.encode(allocator, err_resp) catch |enc_err| {
                 setError(out_error, "kvlite: failed to encode remote error: {s}", .{@errorName(enc_err)});
                 return STORAGE_ERROR;
             };
         },
         .value => |v| blk: {
-            break :blk ext.wire.encode(std.heap.page_allocator, v) catch |enc_err| {
+            break :blk ext.wire.encode(allocator, v) catch |enc_err| {
                 setError(out_error, "kvlite: failed to encode response: {s}", .{@errorName(enc_err)});
                 return STORAGE_ERROR;
             };
         },
     };
 
-    const block = mallocOrDie(@max(response_json.len, 1));
+    const block = mallocOrDie(response_json.len + 1);
     @memcpy(block[0..response_json.len], response_json);
+    block[response_json.len] = 0;
     if (out_response) |resp_ptr| {
         const resp_slot: *[*:0]u8 = @alignCast(@ptrCast(resp_ptr));
         resp_slot.* = @alignCast(@ptrCast(block));
@@ -1885,12 +1967,13 @@ fn pluginCloseExport(
     handle: u64,
     out_error: ?*?[*:0]u8,
 ) callconv(.c) c_int {
-    const ps = pluginRegistryLookup(handle) orelse {
+    const ps = pluginRegistryRemove(handle) orelse {
         setError(out_error, "kvlite: invalid argument: invalid plugin handle {d}", .{handle});
         return INVALID_ARGUMENT;
     };
-    pluginRegistryRemove(handle);
-    _ = ps;
+    while (ps.active_refs.load(.acquire) != 0) std.atomic.spinLoopHint();
+    ps.session.deinit();
+    std.heap.page_allocator.destroy(ps);
     return OK;
 }
 

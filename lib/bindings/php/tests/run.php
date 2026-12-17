@@ -28,6 +28,9 @@ function check(bool $condition, string $message): void
 
 $library = $argv[1] ?? '';
 check($library !== '', 'mock library path is required');
+// The mock accepts any driver name; a real host library accepts the drivers
+// it registers, so CI selects it with KVLITE_PHP_TEST_DRIVER.
+$driver = getenv('KVLITE_PHP_TEST_DRIVER') ?: 'leveldb';
 
 $catalog = sys_get_temp_dir().'/kvlite-php-catalog-'.bin2hex(random_bytes(6));
 $installed = $catalog.'/drivers/leveldb/lib/'.basename($library);
@@ -55,7 +58,7 @@ rmdir(dirname(dirname($installed)));
 rmdir(dirname(dirname(dirname($installed))));
 rmdir($catalog);
 
-$database = KVLite::open('/tmp/kvlite-php-mock', $library, driver: 'leveldb');
+$database = KVLite::open('/tmp/kvlite-php-mock', $library, driver: $driver);
 $database->put('user:101', ['id' => 101, 'name' => 'Ada'], 60);
 check($database->get('user:101') === ['id' => 101, 'name' => 'Ada'], 'native JSON round trip failed');
 $database->putBytes("binary\0key", "value\0bytes");
@@ -69,7 +72,7 @@ try {
 $database->close();
 
 // `backend` remains an embedded-call compatibility alias.
-KVLite::open('/tmp/kvlite-php-legacy-backend', $library, 'leveldb')->close();
+KVLite::open('/tmp/kvlite-php-legacy-backend', $library, $driver)->close();
 
 $requests = [];
 $remote = new HttpDatabase('http://127.0.0.1:8089', 'secret', 5, static function (string $method, string $url, ?string $body, array $headers) use (&$requests): array {

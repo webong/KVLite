@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define KVLITE_EXPORT __declspec(dllexport)
+#else
+#define KVLITE_EXPORT
+#endif
+
 enum {
     KVLITE_OK = 0,
     KVLITE_NOT_FOUND = 1,
@@ -41,11 +47,11 @@ static int valid_handle(unsigned long long handle, char **out_error) {
     return 1;
 }
 
-unsigned int kvlite_abi_version(void) {
+KVLITE_EXPORT unsigned int kvlite_abi_version(void) {
     return 1;
 }
 
-int kvlite_open(const char *path, unsigned long long *out_handle, char **out_error) {
+KVLITE_EXPORT int kvlite_open(const char *path, unsigned long long *out_handle, char **out_error) {
     if (path == NULL || path[0] == '\0' || out_handle == NULL) {
         set_error(out_error, "path and output handle are required");
         return KVLITE_INVALID_ARGUMENT;
@@ -56,7 +62,7 @@ int kvlite_open(const char *path, unsigned long long *out_handle, char **out_err
 }
 
 #ifndef KVLITE_MOCK_LEGACY_ABI
-int kvlite_open_with_backend(const char *path, const char *backend,
+KVLITE_EXPORT int kvlite_open_with_backend(const char *path, const char *backend,
                              unsigned long long *out_handle, char **out_error) {
     if (backend == NULL || backend[0] == '\0') {
         set_error(out_error, "backend is required");
@@ -66,7 +72,7 @@ int kvlite_open_with_backend(const char *path, const char *backend,
 }
 #endif
 
-int kvlite_close(unsigned long long handle, char **out_error) {
+KVLITE_EXPORT int kvlite_close(unsigned long long handle, char **out_error) {
     if (!valid_handle(handle, out_error)) {
         return KVLITE_INVALID_ARGUMENT;
     }
@@ -80,7 +86,7 @@ int kvlite_close(unsigned long long handle, char **out_error) {
     return KVLITE_OK;
 }
 
-int kvlite_put(unsigned long long handle,
+KVLITE_EXPORT int kvlite_put(unsigned long long handle,
                const void *key, size_t key_length,
                const void *value, size_t value_length,
                long long ttl_seconds,
@@ -116,7 +122,7 @@ int kvlite_put(unsigned long long handle,
     return KVLITE_OK;
 }
 
-int kvlite_get(unsigned long long handle,
+KVLITE_EXPORT int kvlite_get(unsigned long long handle,
                const void *key, size_t key_length,
                void **out_value, size_t *out_length,
                char **out_error) {
@@ -145,7 +151,7 @@ int kvlite_get(unsigned long long handle,
     return KVLITE_OK;
 }
 
-int kvlite_delete(unsigned long long handle,
+KVLITE_EXPORT int kvlite_delete(unsigned long long handle,
                   const void *key, size_t key_length,
                   char **out_error) {
     if (!valid_handle(handle, out_error)) {
@@ -166,6 +172,6 @@ int kvlite_delete(unsigned long long handle,
     return KVLITE_OK;
 }
 
-void kvlite_free(void *pointer) {
+KVLITE_EXPORT void kvlite_free(void *pointer) {
     free(pointer);
 }
