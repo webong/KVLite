@@ -72,7 +72,11 @@ G1–G6 pass and a separate release decision lands (G7).
   `KVLITE_PHP_TEST_LIBRARY` + `KVLITE_PHP_TEST_DRIVER`; the FFI suite passes
   against the Zig library on macOS ARM64 and runs in the Linux CI job. The
   legacy-ABI scenario (a library *without* `kvlite_open_with_driver`) stays
-  mock-only by design. Ruby and Node remain.
+  mock-only by design. **Ruby is done** (2026-12-17): the opt-in real-library
+  test honors `KVLITE_TEST_NATIVE_LIBRARY` + `KVLITE_TEST_NATIVE_DRIVER` and
+  covers JSON/TTL, binary keys, delete/NotFound, argument validation, close,
+  and reopen persistence; it passes against the Zig library on macOS ARM64 and
+  runs in the Linux CI job. Node remains.
 - [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
   host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
   header, checksums, and notice handling). Native-runner runtime validation is

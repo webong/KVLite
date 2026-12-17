@@ -78,6 +78,15 @@ jobs:
         run: |
           KVLITE_PHP_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
             KVLITE_PHP_TEST_DRIVER=lmdb bash lib/bindings/php/tests/run.sh
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Ruby Fiddle binding against the Zig library (G1)
+        working-directory: lib/bindings/ruby
+        run: |
+          KVLITE_TEST_NATIVE_LIBRARY="$GITHUB_WORKSPACE/zig-proto/zig-out/lib/libkvlite.so" \
+            KVLITE_TEST_NATIVE_DRIVER=lmdb \
+            ruby -Ilib -e 'Dir["test/test_*.rb"].sort.each { |file| require File.expand_path(file) }'
       - uses: dtolnay/rust-toolchain@stable
       - name: Rust dynamic binding against the Zig library (G1)
         run: |
