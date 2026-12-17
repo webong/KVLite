@@ -70,6 +70,14 @@ jobs:
             KVLITE_TEST_DRIVER=lmdb bash lib/bindings/python/tests/run.sh
           KVLITE_LIBRARY_PATH="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
             PYTHONPATH=lib/bindings/python/src python3 lib/bindings/python/tests/real_native.py
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: ffi
+      - name: PHP FFI binding against the Zig library (G1)
+        run: |
+          KVLITE_PHP_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
+            KVLITE_PHP_TEST_DRIVER=lmdb bash lib/bindings/php/tests/run.sh
       - uses: dtolnay/rust-toolchain@stable
       - name: Rust dynamic binding against the Zig library (G1)
         run: |

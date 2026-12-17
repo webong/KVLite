@@ -68,18 +68,24 @@ G1–G6 pass and a separate release decision lands (G7).
   ARM64 and run in the Linux CI job. **Rust is done** (2026-12-05):
   `native.rs` honors `KVLITE_RUST_TEST_LIBRARY` + `KVLITE_RUST_TEST_DRIVER`,
   both native tests pass against the Zig library on macOS ARM64 and run in
-  the Linux CI job. PHP, Ruby, and Node remain.
+  the Linux CI job. **PHP is done** (2026-12-17): `run.sh` honors
+  `KVLITE_PHP_TEST_LIBRARY` + `KVLITE_PHP_TEST_DRIVER`; the FFI suite passes
+  against the Zig library on macOS ARM64 and runs in the Linux CI job. The
+  legacy-ABI scenario (a library *without* `kvlite_open_with_driver`) stays
+  mock-only by design. Ruby and Node remain.
 - [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
   host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
   header, checksums, and notice handling). Native-runner runtime validation is
   required for macOS x86-64 and Linux x86-64 (today Rosetta/emulation only);
   Windows x86-64 and macOS/Linux ARM64 are already native-verified.
-- [ ] **G3 — CLI and modules decision.** The release `host` component also
-  ships the `kvlite` CLI, which is a Go program that opens installed driver
-  modules through the runtime module loader. Decide and implement: port the
-  CLI to the Zig host, keep the Go CLI as a thin driver-module client, or
-  ship the CLI separately from the embedded host. Driver-module semantics
-  (catalog, verification) must keep working for whichever CLI ships.
+- [ ] **G3 — CLI and modules.** **Decided (2026-12-17):** the `kvlite` CLI
+  stays a Go program and becomes a *client* shipped as its own release
+  component, separate from the embedded host library. The Zig library is the
+  host; the CLI is not ported to Zig. Implementation remaining: split the CLI
+  out of the `host` release component in `scripts/build-release.sh` and
+  `scripts/install.sh` (own `cli` component/tarball, same install prefix);
+  keep its driver-module catalog and verification behavior unchanged; add an
+  install test proving host-only and CLI-only installs each work.
 - [ ] **G4 — Migration shipped.** Bundle `zig-proto/tools/migrate_validated`
   and its docs in release artifacts, document the Go→Zig procedure, rollback
   (the source directory is never modified), and the current Windows gap.
