@@ -1,5 +1,17 @@
 # Zig prototype benchmark review
 
+> Historical November experiment. The December [RESULTS.md](RESULTS.md)
+> records later measurements and corrects unsupported causal claims. Neither
+> historical experiment benchmarks `kvlite_raw_multi_get` or proves release
+> readiness. `RESULTS.md` now contains a separate direct batch benchmark.
+
+On 2026-12-04 a fresh Go LMDB c-shared bundle passed
+`TestZigHostMatchesGoHostSubset` alongside the Zig library. A single
+1,000-operation, 64 B, 1-thread cbench spot-check of the same logical C ABI
+reported Zig/Go throughput (ops/s): put 309/385, get 326K/605K, random get
+670K/723K, delete 382/469. These short, single-run samples are **not** a
+replacement for a repeated, controlled full matrix.
+
 **Date:** 2026-11-05  
 **Status:** Preliminary measurements; Zig runtime development continues
 

@@ -24,6 +24,8 @@ Options:
   --allow-berkeleydb      Enable Berkeley DB release bundle build. This requires an explicit
                           license-reviewed decision from the bundle owner.
   --component NAME        Build cli or c-shared; repeat to choose both (driver bundles).
+                          Add "migration" (host bundle) to stage the offline
+                          Go->Zig migration tool source and guide.
                           For --extension bundles the only component is the executable
                           (cli is accepted as an alias for it).
   --linked-extensions     Include HTTP/Redis in an engine-owned CLI convenience
@@ -39,6 +41,11 @@ Options:
   --notice-file PATH      Third-party license notice copied into NOTICES/;
                           repeat for each bundled runtime. Required with
                           --bundle-runtime.
+  --host-impl go|zig      Host library implementation for the driverless host
+                          bundle (default: go, or $KVLITE_HOST_IMPL). "zig"
+                          builds the ADR 0001 Zig candidate's libkvlite with
+                          vendored LMDB; it supports only the c-shared
+                          component — the CLI is a separate Go client.
   --help                  Show this help
 
 Supported targets: linux-amd64, linux-arm64, darwin-amd64, darwin-arm64,
@@ -62,6 +69,7 @@ linked_extensions=0
 bundle_runtime=0
 notice_files=()
 components=()
+host_impl="${KVLITE_HOST_IMPL:-go}"
 if [[ "${ALLOW_BERKELEYDB_BUNDLE:-0}" == "1" ]]; then
   allow_berkeleydb=1
 fi
@@ -115,6 +123,11 @@ while (($# > 0)); do
     --component)
       (($# >= 2)) || fail "--component requires a value"
       components+=("$2")
+      shift 2
+      ;;
+    --host-impl)
+      (($# >= 2)) || fail "--host-impl requires a value"
+      host_impl="$2"
       shift 2
       ;;
     --help|-h)
@@ -182,6 +195,14 @@ if [[ "$linked_extensions" == "1" && "$is_host_bundle" == "1" ]]; then
   fail "--linked-extensions requires an engine-owned CLI bundle; the driverless host stays extension-free"
 fi
 
+case "$host_impl" in
+  go) ;;
+  zig)
+    [[ "$is_host_bundle" == "1" ]] || fail "--host-impl zig applies only to the driverless host bundle (--driver none)"
+    ;;
+  *) fail "unsupported host implementation: $host_impl (expected go or zig)" ;;
+esac
+
 case "$target" in
   linux-amd64|linux-arm64|darwin-amd64|darwin-arm64|windows-amd64) ;;
   *) fail "unsupported target: $target" ;;
@@ -209,12 +230,23 @@ if [[ "$is_extension_bundle" == "1" ]]; then
   components=("${normalized[@]}")
 else
   if [[ "$is_host_bundle" == "1" ]]; then
+    if [[ "$host_impl" == "zig" ]]; then
+      # The Zig candidate exports the C ABI library only; the CLI is the
+      # separate Go client component (ADR 0001 graduation gate G3).
+      for component in "${components[@]}"; do
+        [[ "$component" == "c-shared" || "$component" == "migration" ]] \
+          || fail "--host-impl zig supports only the c-shared and migration components (the CLI ships as the separate Go client)"
+      done
+      if ((${#components[@]} == 0)); then
+        components=(c-shared)
+      fi
+    fi
     if ((${#components[@]} == 0)); then
       components=(cli c-shared)
     fi
     for component in "${components[@]}"; do
       case "$component" in
-        cli|c-shared) ;;
+        cli|c-shared|migration) ;;
         *) fail "unsupported host component: $component" ;;
       esac
     done
@@ -332,7 +364,41 @@ fi
 if [[ "$is_extension_bundle" == "0" ]] && has_component c-shared; then
   # Go emits a generated header beside a c-shared output. Build in a temporary
   # directory so the release ships only the reviewed, checked-in ABI header.
-  if [[ "$is_host_bundle" == "1" ]]; then
+  if [[ "$is_host_bundle" == "1" && "$host_impl" == "zig" ]]; then
+    # ADR 0001 Zig candidate: same C ABI v1 surface, vendored LMDB 0.9.35.
+    case "$target" in
+      darwin-arm64) zig_target="aarch64-macos" ;;
+      darwin-amd64) zig_target="x86_64-macos" ;;
+      linux-amd64) zig_target="x86_64-linux-gnu" ;;
+      linux-arm64) zig_target="aarch64-linux-gnu" ;;
+      windows-amd64) zig_target="x86_64-windows-gnu" ;;
+    esac
+    zig_bin="${ZIG:-zig}"
+    command -v "$zig_bin" >/dev/null 2>&1 || fail "zig is not on PATH (set ZIG or install Zig 0.17.1)"
+    if [[ "$target" != "$host_target" ]]; then
+      printf 'release build: warning: cross-building the Zig host for %s; runtime is validated natively only on Windows x86-64, macOS ARM64 and Linux ARM64 so far\n' "$target" >&2
+    fi
+    zig_out="$temporary_dir/zig-install"
+    (cd "$repo_root/zig-proto" && "$zig_bin" build -Doptimize=ReleaseFast \
+      -Dtarget="$zig_target" -p "$zig_out")
+    if [[ "$target" == windows-* ]]; then
+      zig_library="$zig_out/bin/kvlite.dll"
+    else
+      zig_library="$zig_out/lib/$library_name"
+    fi
+    [[ -f "$zig_library" ]] || fail "zig build did not produce $zig_library"
+    # Stage through the shared tail below: it copies the library and the
+    # reviewed C ABI header into the release layout.
+    cp "$zig_library" "$temporary_dir/$library_name"
+    # LMDB ships with the Zig host; keep the verbatim OpenLDAP license and
+    # notice alongside it (same obligation as the Go lmdb driver bundle).
+    mkdir -p "$staging_dir/NOTICES"
+    cp "$repo_root/zig-proto/third_party/lmdb/LICENSE.mdb.md" \
+       "$staging_dir/NOTICES/LMDB-OpenLDAP-LICENSE.md"
+    cp "$repo_root/zig-proto/third_party/lmdb/NOTICE.md" \
+       "$staging_dir/NOTICES/LMDB-NOTICE.md"
+    files+=("NOTICES/LMDB-OpenLDAP-LICENSE.md" "NOTICES/LMDB-NOTICE.md")
+  elif [[ "$is_host_bundle" == "1" ]]; then
     go build -trimpath -buildvcs=false -buildmode=c-shared \
       -o "$temporary_dir/$library_name" ./capi
   else
@@ -342,6 +408,19 @@ if [[ "$is_extension_bundle" == "0" ]] && has_component c-shared; then
   cp "$temporary_dir/$library_name" "$staging_dir/lib/$library_name"
   cp "$repo_root/capi/kvlite.h" "$staging_dir/include/kvlite.h"
   files+=("lib/$library_name" "include/kvlite.h")
+fi
+
+if [[ "$is_host_bundle" == "1" ]] && has_component migration; then
+  # ADR 0001 graduation gate G4: ship the offline Go->Zig migration tool
+  # source and its guide. The copier is self-contained C; it is patched to
+  # include the installed C ABI header so it builds outside a source
+  # checkout (see docs/migration-go-to-zig.md).
+  mkdir -p "$staging_dir/migration"
+  sed 's|#include "../../capi/kvlite.h"|#include "kvlite.h"|' \
+    "$repo_root/zig-proto/tools/migrate_raw.c" \
+    > "$staging_dir/migration/migrate_raw.c"
+  cp "$repo_root/docs/migration-go-to-zig.md" "$staging_dir/migration/MIGRATION.md"
+  files+=("migration/migrate_raw.c" "migration/MIGRATION.md")
 fi
 
 # Ship the direct engine dependency's license with each new driver bundle.
@@ -531,7 +610,7 @@ mv "$staging_dir" "$artifact_dir"
 if [[ "$is_extension_bundle" == "1" ]]; then
   printf 'Built KVLite %s extension module %s for %s in %s\n' "$version" "$extension" "$target" "$artifact_dir"
 elif [[ "$is_host_bundle" == "1" ]]; then
-  printf 'Built KVLite %s driverless host for %s in %s\n' "$version" "$target" "$artifact_dir"
+  printf 'Built KVLite %s driverless host (%s implementation) for %s in %s\n' "$version" "$host_impl" "$target" "$artifact_dir"
 else
   if [[ "$linked_extensions" == "0" ]]; then
     printf 'Built KVLite %s driver module %s for %s in %s (CLI without linked extensions)\n' "$version" "$driver" "$target" "$artifact_dir"

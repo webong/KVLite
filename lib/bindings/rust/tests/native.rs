@@ -19,6 +19,10 @@ struct MockLibrary {
 }
 
 impl MockLibrary {
+    /// With `KVLITE_RUST_TEST_LIBRARY` set, run against that real host
+    /// library instead of compiling the C mock (graduation gate G1). The
+    /// driver the library registers is selected with `KVLITE_RUST_TEST_DRIVER`
+    /// (default: `leveldb`, matching the mock, which accepts any name).
     fn compile() -> Self {
         let unique = MOCK_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let directory = env::temp_dir().join(format!(
@@ -31,6 +35,18 @@ impl MockLibrary {
         // macOS exposes the temporary directory through the `/var` symlink;
         // canonicalize once so path assertions and dynamic loading agree.
         let directory = directory.canonicalize().unwrap();
+        if let Some(provided) = env::var_os("KVLITE_RUST_TEST_LIBRARY") {
+            let provided = PathBuf::from(provided);
+            assert!(
+                provided.is_file(),
+                "KVLITE_RUST_TEST_LIBRARY does not point at a file: {}",
+                provided.display(),
+            );
+            return Self {
+                directory,
+                path: provided,
+            };
+        }
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/mock_kvlite.c");
         let path = if cfg!(target_os = "macos") {
             directory.join("libkvlite.dylib")
@@ -61,6 +77,12 @@ fn compile_shared_library(source: &Path, path: &Path) {
         arguments.push(OsString::from("/nologo"));
         arguments.push(OsString::from("/LD"));
         arguments.push(OsString::from(format!("/Fe:{}", path.display())));
+        // cl otherwise writes mock_kvlite.obj into the shared working
+        // directory. Parallel tests can then race on that intermediate.
+        arguments.push(OsString::from(format!(
+            "/Fo:{}",
+            path.with_extension("obj").display()
+        )));
     } else if cfg!(target_os = "macos") {
         arguments.push(OsString::from("-dynamiclib"));
         arguments.push(OsString::from("-fPIC"));
@@ -124,7 +146,8 @@ impl Drop for MockLibrary {
 fn native_json_and_binary_round_trip() {
     let mock = MockLibrary::compile();
     let database_path = mock.directory.join("database");
-    let mut database = Database::open_with_library_and_backend(&database_path, &mock.path, "leveldb").unwrap();
+    let driver = env::var("KVLITE_RUST_TEST_DRIVER").unwrap_or_else(|_| "leveldb".into());
+    let mut database = Database::open_with_library_and_backend(&database_path, &mock.path, driver).unwrap();
     database.put("user:101", &json!({"id": 101, "name": "Ada"}), None).unwrap();
     let user: serde_json::Value = database.get("user:101").unwrap();
     assert_eq!(user, json!({"id": 101, "name": "Ada"}));

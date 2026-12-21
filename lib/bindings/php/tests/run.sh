@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# With KVLITE_PHP_TEST_LIBRARY set, run against that real host library (gate
+# G1); the driver it registers is selected with KVLITE_PHP_TEST_DRIVER
+# (default leveldb for the C mock). The legacy-ABI scenario needs a library
+# that lacks kvlite_open_with_driver, so it only runs against the mock.
 package_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture="$package_dir/../test-fixtures/mock_kvlite.c"
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/kvlite-php-test.XXXXXX")"
 trap 'rm -rf "$temporary_dir"' EXIT
+
+if [[ -n "${KVLITE_PHP_TEST_LIBRARY:-}" ]]; then
+  library="${KVLITE_PHP_TEST_LIBRARY}"
+  php -d ffi.enable=1 "$package_dir/tests/run.php" "$library"
+  exit 0
+fi
 
 case "$(uname -s)" in
   Darwin)

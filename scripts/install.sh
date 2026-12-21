@@ -12,9 +12,13 @@
 #                       (the online installer sets this; DIR must contain
 #                       <target>/{drivers,modules} like a tarball root)
 #   --target OS-ARCH    Native target under dist/ (default: host)
-#   --component NAME    Install drivers or modules; repeat for both.
-#                       Add "host" for the driverless host CLI
-#                       (default: host when present, then both when present)
+#   --component NAME    Install drivers or modules; repeat for more.
+#                       "host"     driverless host CLI + host library (as before)
+#                       "cli"      only the driverless host CLI (a client
+#                                  program; owns bin/kvlite, installs no library)
+#                       "host-lib" only the embedded host library + C header
+#                                  (the loadable libkvlite; installs no CLI)
+#                       (default: host when present, then drivers/modules)
 #   --link-cli DRIVER   Driver bundle whose CLI becomes bin/kvlite, when no
 #                       host CLI is installed. Defaults to the only installed
 #                       driver; required when several are present. Ignored
@@ -149,8 +153,8 @@ fi
 if ((${#components[@]} > 0)); then
   for component in "${components[@]}"; do
     case "$component" in
-      drivers|modules|host) ;;
-      *) fail "unsupported component: $component (expected drivers, modules, or host)" ;;
+      drivers|modules|host|host-lib|cli) ;;
+      *) fail "unsupported component: $component (expected drivers, modules, host, host-lib, or cli)" ;;
     esac
   done
 else
@@ -176,29 +180,54 @@ dest_prefix="$destdir$prefix"
 catalog="$dest_prefix/lib/kvlite"
 installed_drivers=()
 installed_modules=()
-installed_host=0
+installed_host=0      # combined host component (CLI + library)
+installed_cli=0       # CLI-only component: owns bin/kvlite, no library
+installed_host_lib=0  # host-library-only component: no CLI
 
-if want_component host && [[ -d "$dist_root/host" ]]; then
-  host_exe="kvlite"
-  [[ "$target" == windows-* ]] && host_exe="kvlite.exe"
+host_exe="kvlite"
+[[ "$target" == windows-* ]] && host_exe="kvlite.exe"
+host_library="libkvlite.so"
+case "$target" in
+  darwin-*) host_library="libkvlite.dylib" ;;
+  windows-*) host_library="kvlite.dll" ;;
+esac
+
+install_host_cli() {
   [[ -x "$dist_root/host/bin/$host_exe" ]] || fail "host bundle has no executable bin/$host_exe"
   mkdir -p "$dest_prefix/bin"
   # The host CLI is a real binary, not a link: it is the one file every
   # package agrees on, and later installs must never silently replace it.
   cp "$dist_root/host/bin/$host_exe" "$dest_prefix/bin/$host_exe"
   chmod 755 "$dest_prefix/bin/$host_exe"
-  host_library="libkvlite.so"
-  case "$target" in
-    darwin-*) host_library="libkvlite.dylib" ;;
-    windows-*) host_library="kvlite.dll" ;;
-  esac
+}
+
+install_host_library() {
   if [[ -f "$dist_root/host/lib/$host_library" ]]; then
     mkdir -p "$catalog/lib" "$dest_prefix/include"
     cp "$dist_root/host/lib/$host_library" "$catalog/lib/$host_library"
     cp "$dist_root/host/include/kvlite.h" "$dest_prefix/include/kvlite.h"
     chmod 644 "$catalog/lib/$host_library" "$dest_prefix/include/kvlite.h"
+    return 0
   fi
+  fail "host bundle has no library lib/$host_library"
+}
+
+if want_component host && [[ -d "$dist_root/host" ]]; then
+  install_host_cli
+  install_host_library
   installed_host=1
+  installed_cli=1
+  installed_host_lib=1
+fi
+
+if want_component cli && [[ "$installed_host" == "0" ]] && [[ -d "$dist_root/host" ]]; then
+  install_host_cli
+  installed_cli=1
+fi
+
+if want_component host-lib && [[ "$installed_host" == "0" ]] && [[ -d "$dist_root/host" ]]; then
+  install_host_library
+  installed_host_lib=1
 fi
 
 if want_component drivers && [[ -d "$dist_root/drivers" ]]; then
@@ -227,7 +256,8 @@ if want_component modules && [[ -d "$dist_root/modules" ]]; then
   done
 fi
 
-if ((${#installed_drivers[@]} == 0)) && ((${#installed_modules[@]} == 0)) && [[ "$installed_host" == "0" ]]; then
+if ((${#installed_drivers[@]} == 0)) && ((${#installed_modules[@]} == 0)) \
+   && [[ "$installed_host" == "0" && "$installed_cli" == "0" && "$installed_host_lib" == "0" ]]; then
   fail "nothing to install from $dist_root for components (${components[*]})"
 fi
 
@@ -256,7 +286,7 @@ link_explicit=0
 if [[ -n "$link_cli" ]]; then link_explicit=1; fi
 if [[ "$no_cli_link" == "1" ]]; then
   link_target_driver=""
-elif [[ "$installed_host" == "1" ]]; then
+elif [[ "$installed_host" == "1" || "$installed_cli" == "1" ]]; then
   if [[ "$link_explicit" == "1" ]]; then
     printf 'install: warning: --link-cli ignored; the installed host CLI owns bin/kvlite\n' >&2
   fi

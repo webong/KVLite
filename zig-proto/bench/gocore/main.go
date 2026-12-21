@@ -21,8 +21,8 @@ import (
 	"sort"
 	"time"
 
-	"kvlite"
 	_ "github.com/webong/kvlite/extensions/lmdb"
+	"kvlite"
 )
 
 func nowNs() int64 { return time.Now().UnixNano() }

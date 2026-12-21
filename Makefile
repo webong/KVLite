@@ -1,4 +1,4 @@
-.PHONY: test test-race test-rocksdb test-rocksdb-docker test-rocksdb-compat test-berkeleydb test-bindings-docker test-bindings-leveldb test-standalone-modules test-bundle-runtime test-install-online test-packaging test-publishing stamp-packaging vet build-cli build-c-shared release release-cli release-c-shared release-berkeleydb release-http release-redis release-runtime dist-tarballs install
+.PHONY: test test-race test-rocksdb test-rocksdb-docker test-rocksdb-compat test-berkeleydb test-bindings-docker test-bindings-leveldb test-standalone-modules test-bundle-runtime test-install-online test-install-components test-packaging test-publishing stamp-packaging vet build-cli build-c-shared release release-cli release-c-shared release-berkeleydb release-http release-redis release-runtime dist-tarballs install
 
 RELEASE_VERSION ?= dev
 RELEASE_TARGET ?= $(shell go env GOHOSTOS)-$(shell go env GOHOSTARCH)
@@ -140,6 +140,13 @@ dist-tarballs:
 # End-to-end online-installer check against a local asset server.
 test-install-online:
 	bash ./scripts/test-install-online.sh
+
+# ADR 0001 gates G2/G3: the driverless host CLI and the embedded host library
+# install as separate components, and the Zig candidate builds the same host
+# release layout and serves a real language binding from an installed prefix.
+# Needs Zig 0.17.1 on PATH and CGO_ENABLED=1 for the Go host build.
+test-install-components:
+	bash ./scripts/test-install-components.sh
 
 # Packaging recipes: every Homebrew formula and both Debian files must agree
 # on one version, and every bundle the Debian rules build must have a Debian
