@@ -82,19 +82,21 @@ G1–G6 pass and a separate release decision lands (G7).
   **Closed 2026-12-17:** CI run 50022552957 (commit `b2e2550`) passed all
   five suites against the Zig `libkvlite.so` on Linux x86-64. Follow-up:
   run the same suites against the Zig DLL in the Windows candidate job.
-- [ ] **G2 — Release packaging.** Extend `scripts/build-release.sh` with a Zig
-  host build (same `dist/<version>/<target>/host/{bin,lib}` layout, same
-  header, checksums, and notice handling). Native-runner runtime validation is
-  required for macOS x86-64 and Linux x86-64 (today Rosetta/emulation only);
-  Windows x86-64 and macOS/Linux ARM64 are already native-verified.
-- [ ] **G3 — CLI and modules.** **Decided (2026-12-17):** the `kvlite` CLI
-  stays a Go program and becomes a *client* shipped as its own release
-  component, separate from the embedded host library. The Zig library is the
-  host; the CLI is not ported to Zig. Implementation remaining: split the CLI
-  out of the `host` release component in `scripts/build-release.sh` and
-  `scripts/install.sh` (own `cli` component/tarball, same install prefix);
-  keep its driver-module catalog and verification behavior unchanged; add an
-  install test proving host-only and CLI-only installs each work.
+- [ ] **G2 — Release packaging.** `scripts/build-release.sh --host-impl zig`
+  builds the Zig candidate into the same `dist/<version>/<target>/host`
+  layout (library, header, LMDB license notices, checksums); the driverless
+  host bundle refuses a `cli` component under the Zig implementation.
+  `make test-install-components` proves the installed Zig library serves the
+  Python ctypes binding from a real prefix. Remaining: native-runner runtime
+  validation for macOS x86-64 and Linux x86-64 (today Rosetta/emulation
+  only); Windows x86-64 and macOS/Linux ARM64 are already native-verified.
+- [x] **G3 — CLI and modules.** **Decided (2026-12-17):** the `kvlite` CLI
+  stays a Go program and is a *client* shipped separately from the embedded
+  host library; the Zig library is the host. **Implemented 2026-12-21:**
+  `scripts/install.sh` gains `cli` (owns `bin/kvlite`, no library) and
+  `host-lib` (library + header, no CLI) components beside the unchanged
+  combined `host`; `make test-install-components` proves CLI-only,
+  host-lib-only, combined, and expected-failure installs.
 - [ ] **G4 — Migration shipped.** Bundle `zig-proto/tools/migrate_validated`
   and its docs in release artifacts, document the Go→Zig procedure, rollback
   (the source directory is never modified), and the current Windows gap.

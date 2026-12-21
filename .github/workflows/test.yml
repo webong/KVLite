@@ -64,6 +64,8 @@ jobs:
           cc -O2 -Wall -Wextra -o zig-proto/bin/plugin_smoke zig-proto/bench/plugin_smoke.c -ldl
           zig-proto/bin/plugin_smoke zig-proto/zig-out/lib/libkvlite.so \
             "$RUNNER_TEMP/kvlite-go-guest.so"
+      - name: Release layout install, CLI split and Zig host library (G2/G3)
+        run: bash scripts/test-install-components.sh
       - name: Python ctypes binding against the Zig library (G1)
         run: |
           KVLITE_TEST_LIBRARY="$PWD/zig-proto/zig-out/lib/libkvlite.so" \
