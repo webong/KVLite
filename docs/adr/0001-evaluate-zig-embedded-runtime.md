@@ -97,9 +97,14 @@ G1–G6 pass and a separate release decision lands (G7).
   `host-lib` (library + header, no CLI) components beside the unchanged
   combined `host`; `make test-install-components` proves CLI-only,
   host-lib-only, combined, and expected-failure installs.
-- [ ] **G4 — Migration shipped.** Bundle `zig-proto/tools/migrate_validated`
-  and its docs in release artifacts, document the Go→Zig procedure, rollback
-  (the source directory is never modified), and the current Windows gap.
+- [ ] **G4 — Migration shipped.** **Implemented 2026-12-21:** the host bundle
+  gains a `migration` component staging `migration/migrate_raw.c` (patched to
+  build against the installed C ABI header) and `migration/MIGRATION.md`
+  ([docs/migration-go-to-zig.md](../docs/migration-go-to-zig.md): procedure,
+  the Go `Export` preflight, rollback guarantees, and the Windows gap).
+  `make test-install-components` compiles the shipped source against the
+  installed header and runs it. Remaining: publish the guide link in release
+  notes at cutover (G7) and a Windows migration path.
 - [ ] **G5 — Candidate CI gating.** Make the Zig jobs (Linux x86-64, Windows,
   plus a new macOS ARM64 job) required for release, after they pass
   consistently.

@@ -24,6 +24,8 @@ Options:
   --allow-berkeleydb      Enable Berkeley DB release bundle build. This requires an explicit
                           license-reviewed decision from the bundle owner.
   --component NAME        Build cli or c-shared; repeat to choose both (driver bundles).
+                          Add "migration" (host bundle) to stage the offline
+                          Go->Zig migration tool source and guide.
                           For --extension bundles the only component is the executable
                           (cli is accepted as an alias for it).
   --linked-extensions     Include HTTP/Redis in an engine-owned CLI convenience
@@ -232,7 +234,8 @@ else
       # The Zig candidate exports the C ABI library only; the CLI is the
       # separate Go client component (ADR 0001 graduation gate G3).
       for component in "${components[@]}"; do
-        [[ "$component" == "c-shared" ]] || fail "--host-impl zig supports only the c-shared component (the CLI ships as the separate Go client)"
+        [[ "$component" == "c-shared" || "$component" == "migration" ]] \
+          || fail "--host-impl zig supports only the c-shared and migration components (the CLI ships as the separate Go client)"
       done
       if ((${#components[@]} == 0)); then
         components=(c-shared)
@@ -243,7 +246,7 @@ else
     fi
     for component in "${components[@]}"; do
       case "$component" in
-        cli|c-shared) ;;
+        cli|c-shared|migration) ;;
         *) fail "unsupported host component: $component" ;;
       esac
     done
@@ -405,6 +408,19 @@ if [[ "$is_extension_bundle" == "0" ]] && has_component c-shared; then
   cp "$temporary_dir/$library_name" "$staging_dir/lib/$library_name"
   cp "$repo_root/capi/kvlite.h" "$staging_dir/include/kvlite.h"
   files+=("lib/$library_name" "include/kvlite.h")
+fi
+
+if [[ "$is_host_bundle" == "1" ]] && has_component migration; then
+  # ADR 0001 graduation gate G4: ship the offline Go->Zig migration tool
+  # source and its guide. The copier is self-contained C; it is patched to
+  # include the installed C ABI header so it builds outside a source
+  # checkout (see docs/migration-go-to-zig.md).
+  mkdir -p "$staging_dir/migration"
+  sed 's|#include "../../capi/kvlite.h"|#include "kvlite.h"|' \
+    "$repo_root/zig-proto/tools/migrate_raw.c" \
+    > "$staging_dir/migration/migrate_raw.c"
+  cp "$repo_root/docs/migration-go-to-zig.md" "$staging_dir/migration/MIGRATION.md"
+  files+=("migration/migrate_raw.c" "migration/MIGRATION.md")
 fi
 
 # Ship the direct engine dependency's license with each new driver bundle.

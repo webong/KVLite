@@ -35,6 +35,11 @@ echo "== Building the Zig host library into the same layout (G2) =="
 bash scripts/build-release.sh --version "$zig_version" --driver none \
   --host-impl zig --component c-shared
 
+echo "== Staging the offline migration tool (G4) =="
+migration_version="install-components-migration"
+bash scripts/build-release.sh --version "$migration_version" --driver none \
+  --component migration
+
 host_library="libkvlite.so"
 case "$target" in
   darwin-*) host_library="libkvlite.dylib" ;;
@@ -97,5 +102,18 @@ echo "== Installed Zig library serves the Python ctypes binding =="
 KVLITE_TEST_LIBRARY="$prefix/lib/kvlite/lib/$host_library" \
   KVLITE_TEST_DRIVER=lmdb \
   bash lib/bindings/python/tests/run.sh
+
+echo "== Shipped migration source builds against the installed header (G4) =="
+migration_dir="$repo_root/dist/$migration_version/$target/host/migration"
+check "$migration_dir/migrate_raw.c"
+check "$migration_dir/MIGRATION.md"
+grep -q '#include "kvlite.h"' "$migration_dir/migrate_raw.c" \
+  || fail "migrate_raw.c was not patched to include the installed header"
+cc -O2 -Wall -Wextra -o "$temporary_dir/migrate_raw" \
+  "$migration_dir/migrate_raw.c" -I"$prefix/include" -ldl \
+  || fail "shipped migrate_raw.c did not compile against the installed header"
+migration_usage="$("$temporary_dir/migrate_raw" 2>&1 || true)"
+echo "$migration_usage" | grep -q "usage: migrate_raw" \
+  || fail "shipped migrate_raw binary did not run"
 
 echo "test-install-components: PASS"
